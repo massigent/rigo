@@ -56,13 +56,13 @@ machine: local-first by architecture, not by promise.**
 ## Download
 
 Prebuilt packages for **Linux, Windows and macOS** are on the
-[releases page](https://github.com/massigent/rigo/releases/latest) (v1.1.1 currently), with
+[releases page](https://github.com/massigent/rigo/releases/latest) (v1.2.0 currently), with
 `SHA256SUMS` for verification:
 
 | System | Package | Install |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.1.1-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.1.1-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.0-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.0-1.x86_64.rpm` |
 | Any Linux | `Rigo-x86_64.AppImage` | `chmod +x` and run (no installation; `APPIMAGE_EXTRACT_AND_RUN=1` without FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Run the setup from your account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Extract, move `Rigo.app` to Applications |
@@ -97,6 +97,9 @@ launch.
 - **Math** — inline `$E=mc^2$` and block `$$…$$` are protected from Markdown parsing and shown as
   styled TeX source (KaTeX typesetting is on the roadmap).
 - **Dynamic outline** (`Ctrl+Shift+O`) — a real-time table of contents with click-to-jump.
+- **Document tabs** — every file opens in its own tab with its own buffer, revision and status;
+  switching tabs never closes or overwrites the document you were writing (a tab left with
+  unsaved edits is flushed automatically when you come back to it).
 
 ### Local operation and data safety
 - **One executable** — a Go binary serves the interface in your browser; nothing to install
@@ -130,7 +133,8 @@ launch.
 | `Ctrl/Cmd + Shift + S` | Save as (write a copy) |
 | `Ctrl/Cmd + O` | Open a Markdown file |
 | `Ctrl/Cmd + N` | New document |
-| `Ctrl/Cmd + P` | Print / save as PDF (always rendered) |
+| `Ctrl/Cmd + P` | Print (always rendered, multi-page) |
+| Menu: Esporta come PDF | Direct PDF export — a real multi-page PDF downloaded in one click, no printer dialog |
 | `Ctrl/Cmd + D` | Cycle focus mode: off → sentence → paragraph |
 | `Ctrl/Cmd + T` | Toggle typewriter scrolling |
 | `Ctrl + Alt + T` | Toggle typewriter sound |
@@ -169,6 +173,7 @@ A **native Rust prototype** of the editor (egui, no browser) lives on the
 
 | Version | Focus |
 | :--- | :--- |
+| [1.2.0](docs/releases/v1.2.0.md) | **Document tabs and direct PDF export**: every file opens in its own tab with its own state, and the on-screen buffer becomes a real multi-page PDF in one click — no external tool. |
 | [1.1.1](docs/releases/v1.1.1.md) | **Upgrades keep your preferences**: the browser profile — theme, font, view mode, typewriter, focus, sound — is carried over from the previous name instead of being recreated. |
 | [1.1.0](docs/releases/v1.1.0.md) | **The Rigo rename**: MIT release, IBM Plex fonts (SIL OFL), original generated logo, neutral theme names — preferences migrated automatically. |
 | [1.0.6](docs/releases/v1.0.6.md) | Performance: startup and per-keystroke hot paths on large documents. |
@@ -183,7 +188,7 @@ A **native Rust prototype** of the editor (egui, no browser) lives on the
 - Find & replace (with regex) and a word-count target.
 - A dictionary-based cliché/filler pass for prose.
 - Table editing affordances, image drag & drop, folder sidebar with pinning and `#tag` filters.
-- Export to PDF/DOCX via Pandoc.
+- Export to DOCX via Pandoc.
 
 ## 📄 License
 

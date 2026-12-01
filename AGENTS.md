@@ -14,7 +14,7 @@ go test ./...         # backend + HTTP boundary + protocol tests
 
 cd tests/frontend
 npm ci               # once; node_modules/ is gitignored
-npm test             # 150 jsdom tests driving the real web/static/js/app.js
+npm test             # 167 jsdom tests driving the real web/static/js/app.js
 ```
 
 The frontend suite is the authority on the document-session protocol: it loads

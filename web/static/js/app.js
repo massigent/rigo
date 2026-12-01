@@ -55,6 +55,9 @@
   const btnActionsMenu = document.getElementById("btnActionsMenu");
   const actionsMenu = document.getElementById("actionsMenu");
 
+  // Document tabs strip
+  const docTabsBar = document.getElementById("docTabs");
+
   // Modals
   const statsModal = document.getElementById("statsModal");
   const statsPill = document.getElementById("statsPill");
@@ -234,6 +237,244 @@
   function writePendingForCurrentSession() {
     return (state.saveInFlight && state.saveInFlight.session === state.docSession)
       || (state.renameInFlight && state.renameInFlight.session === state.docSession);
+  }
+
+  // ------------------------------------------------------------- Document tabs
+  //
+  // One editor, many documents: exactly one is on screen and owns `state` and
+  // the buffer. Every other open document lives in `docStore` as a full
+  // snapshot (content, revision counters, baseline, read-only, status line).
+  // Activating a tab is a document-session switch in the protocol sense:
+  // beginDocumentSession() invalidates every in-flight operation of the tab
+  // being left, exactly like opening another file used to. The one exception
+  // is a write still on the wire: it is awaited first (see awaitPendingWrites)
+  // so its confirmation lands in the tab it belongs to instead of being
+  // discarded as a stale session, which would leave the baseline behind and
+  // turn the next save into a bogus revision conflict.
+  let docStore = new Map(); // id -> per-document snapshot
+  let tabOrder = [];        // tab ids, left to right
+  let activeDocId = 0;
+  let nextDocId = 1;
+
+  function newDocEntry() {
+    return {
+      path: "",
+      content: "",
+      diskRevision: "",
+      readOnly: false,
+      readOnlyReason: "",
+      isDirty: false,
+      remoteChanged: false,
+      bufferRevision: 0,
+      savedRevision: 0,
+      statusText: "\u25CF Salvato",
+      statusKind: "saved",
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+    };
+  }
+
+  // Copy everything the editor/state know about the on-screen document into
+  // its store entry. Called before the buffer is replaced (tab switch, open,
+  // new) and before the window is closed (the beforeunload inspection).
+  function snapshotActiveDoc() {
+    const doc = docStore.get(activeDocId);
+    if (!doc) return;
+    doc.path = state.currentPath;
+    doc.content = editor.value;
+    doc.diskRevision = state.diskRevision;
+    doc.readOnly = state.readOnly;
+    doc.readOnlyReason = state.readOnlyReason;
+    doc.isDirty = state.isDirty;
+    doc.remoteChanged = state.remoteChanged;
+    doc.bufferRevision = state.bufferRevision;
+    doc.savedRevision = state.savedRevision;
+    if (saveStatus) {
+      doc.statusText = saveStatus.textContent;
+      // setSaveStatus builds "save-status " + kind; keep the kind only.
+      doc.statusKind = (saveStatus.className.split(/\s+/)[1] || "saved");
+    }
+    doc.scrollTop = editor.scrollTop;
+    doc.selectionStart = editor.selectionStart;
+    doc.selectionEnd = editor.selectionEnd;
+  }
+
+  // Bring a stored document back on screen. `state` and the buffer become the
+  // snapshot's; the session bump kills the operations of the tab being left.
+  function adoptDoc(id) {
+    const doc = docStore.get(id);
+    if (!doc) return;
+    if (id !== activeDocId) snapshotActiveDoc();
+    activeDocId = id;
+    beginDocumentSession();
+    window.typewriter.invalidate();
+    editor.value = doc.content;
+    state.currentPath = doc.path;
+    state.diskRevision = doc.diskRevision;
+    state.bufferRevision = doc.bufferRevision;
+    state.savedRevision = doc.savedRevision;
+    state.isDirty = doc.isDirty;
+    state.remoteChanged = doc.remoteChanged;
+    applyReadOnly(doc.readOnly, doc.readOnlyReason);
+    window.livePreview.setBaseDir(dirOf(doc.path));
+    updateDocTitle();
+    setSaveStatus(doc.statusText, doc.statusKind);
+    try {
+      const max = editor.value.length;
+      editor.setSelectionRange(Math.min(doc.selectionStart, max), Math.min(doc.selectionEnd, max));
+    } catch (_) {}
+    editor.scrollTop = doc.scrollTop;
+    updateAllNow();
+    window.typewriter.centerCaret(false);
+    renderDocTabs();
+    // A tab that was left dirty is flushed right away: a background buffer
+    // must never stay the only copy of the user's text. A disk conflict
+    // surfaces as a status warning, never an implicit overwrite.
+    if (state.isDirty && state.currentPath && !state.readOnly) {
+      saveFile(true);
+    }
+  }
+
+  // Await the write of the current session before leaving the tab. The
+  // loopback server answers in milliseconds; a queued follow-up may start
+  // while waiting, so the check repeats until the chain is idle.
+  async function awaitPendingWrites() {
+    for (;;) {
+      const save = state.saveInFlight && state.saveInFlight.session === state.docSession ? state.saveInFlight.promise : null;
+      const rename = state.renameInFlight && state.renameInFlight.session === state.docSession ? state.renameInFlight.promise : null;
+      const pending = save || rename;
+      if (!pending) return;
+      try { await pending; } catch (_) {}
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  async function activateTab(id) {
+    if (id === activeDocId) return;
+    const guard = activeDocId;
+    await awaitPendingWrites();
+    // Another switch (or this same tab) was activated while a write was on
+    // the wire: that activation already serialised the state; do nothing.
+    if (activeDocId !== guard || id === activeDocId) return;
+    adoptDoc(id);
+    editor.focus();
+  }
+
+  function findTabByPath(p) {
+    for (const id of tabOrder) {
+      const doc = docStore.get(id);
+      if (doc && doc.path && doc.path === p) return id;
+    }
+    return 0;
+  }
+
+  // Register the document currently on screen as its own tab (boot, open,
+  // new document). Must run after the adoption code has set `state`.
+  function registerActiveDoc() {
+    const id = nextDocId++;
+    docStore.set(id, newDocEntry());
+    tabOrder.push(id);
+    activeDocId = id;
+    snapshotActiveDoc();
+    renderDocTabs();
+    return id;
+  }
+
+  // Cheap redraw of the tab strip (labels, dirty dots, active state). Safe to
+  // call from any state transition: it only rebuilds DOM and attaches handlers.
+  function syncTabStrip() {
+    if (docTabsBar && tabOrder.length) renderDocTabs();
+  }
+
+  function renderDocTabs() {
+    if (!docTabsBar) return;
+    docTabsBar.innerHTML = "";
+    tabOrder.forEach((id) => {
+      const doc = docStore.get(id);
+      if (!doc) return;
+      // The active tab is rendered from the live state: its store entry is
+      // only refreshed at switch time, so it is stale while editing.
+      const isActive = id === activeDocId;
+      const path = isActive ? state.currentPath : doc.path;
+      const dirty = isActive ? (state.isDirty || state.bufferRevision !== state.savedRevision)
+        : (doc.isDirty || doc.bufferRevision !== doc.savedRevision);
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "doc-tab" + (isActive ? " active" : "");
+      tab.title = path || "Senza titolo";
+      const label = document.createElement("span");
+      label.className = "doc-tab-label";
+      label.textContent = baseName(path) || "Senza titolo.md";
+      tab.appendChild(label);
+      if (dirty) {
+        const dot = document.createElement("span");
+        dot.className = "doc-tab-dirty";
+        dot.textContent = "\u25CF";
+        tab.appendChild(dot);
+      }
+      const close = document.createElement("span");
+      close.className = "doc-tab-close";
+      close.textContent = "\u2715";
+      close.title = "Chiudi scheda";
+      close.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeTab(id);
+      });
+      tab.appendChild(close);
+      tab.addEventListener("click", () => activateTab(id));
+      docTabsBar.appendChild(tab);
+    });
+  }
+
+  async function closeTab(id) {
+    const doc = docStore.get(id);
+    if (!doc) return;
+    // The on-screen buffer can differ from the snapshot only for the active
+    // tab: refresh it before deciding anything.
+    if (id === activeDocId) snapshotActiveDoc();
+    if (doc.isDirty || doc.bufferRevision !== doc.savedRevision) {
+      const name = baseName(doc.path) || "Senza titolo";
+      if (!confirm(`"${name}" ha modifiche non salvate. Chiudere la scheda e perdere le modifiche?`)) return;
+    }
+    const idx = tabOrder.indexOf(id);
+    if (idx < 0) return;
+    if (id === activeDocId) {
+      await awaitPendingWrites();
+      // The user switched tabs while the write was landing: this tab is no
+      // longer on screen, close it as a background tab.
+      if (id !== activeDocId) {
+        docStore.delete(id);
+        tabOrder.splice(idx, 1);
+        renderDocTabs();
+        return;
+      }
+    }
+    docStore.delete(id);
+    tabOrder.splice(idx, 1);
+    if (tabOrder.length === 0) {
+      // Closing the last tab leaves a fresh untitled document, never a bare UI.
+      activeDocId = 0;
+      beginDocumentSession();
+      editor.value = "";
+      state.currentPath = "";
+      state.diskRevision = "";
+      state.bufferRevision = 0;
+      markBufferClean(true, "\u25CF Salvato");
+      applyReadOnly(false);
+      window.livePreview.setBaseDir(state.defaultDir || "");
+      registerActiveDoc();
+      updateDocTitle();
+      updateAllNow();
+      editor.focus();
+      return;
+    }
+    if (id === activeDocId) {
+      const neighbour = tabOrder[Math.max(0, idx - 1)];
+      adoptDoc(neighbour);
+      editor.focus();
+    }
+    renderDocTabs();
   }
 
   // ------------------------------------------------------------- Read-only mode
@@ -446,6 +687,8 @@
     // The initial baseline came with /api/init (content + revision of the same
     // snapshot), so there is no follow-up stat that could pair an old buffer with
     // a newer disk revision.
+    // The document adopted by the boot handshake becomes the first tab.
+    registerActiveDoc();
     startExternalWatch();
     window.typewriter.centerCaret(true);
     editor.focus();
@@ -1317,6 +1560,7 @@ menu in alto a destra.*
   function markDirty() {
     state.bufferRevision += 1;
     state.isDirty = true;
+    syncTabStrip();
     if (updateReadOnlyStatus()) return;
     setSaveStatus(state.currentPath ? "○ Modificato" : "○ Non salvato", "unsaved");
   }
@@ -1337,6 +1581,7 @@ menu in alto a destra.*
     }
     if (revision > state.savedRevision) state.savedRevision = revision;
     state.isDirty = state.bufferRevision !== state.savedRevision;
+    syncTabStrip();
     if (state.isDirty) {
       // The user typed while the request was in flight: the old text is on
       // disk, the newer one is not. Keep beforeunload armed and the HUD honest.
@@ -1353,6 +1598,7 @@ menu in alto a destra.*
   function markBufferClean(clean, statusText) {
     state.savedRevision = state.bufferRevision;
     state.isDirty = !clean;
+    syncTabStrip();
     if (clean) state.remoteChanged = false;
     if (updateReadOnlyStatus()) return;
     if (statusText) setSaveStatus(statusText, clean ? "saved" : "unsaved");
@@ -1400,6 +1646,14 @@ menu in alto a destra.*
     docTitle.textContent = name;
     statusFilePath.textContent = state.currentPath || "Senza titolo";
     document.title = `${name} — Rigo`;
+    // The active tab follows the document identity: a rename or Save As
+    // inside the session relabels the tab instead of leaving a stale label
+    // (and never opens a duplicate for the new path).
+    const doc = docStore.get(activeDocId);
+    if (doc && doc.path !== state.currentPath) {
+      doc.path = state.currentPath;
+      if (docTabsBar) renderDocTabs();
+    }
   }
 
   function updateFocusDimUI(mode) {
@@ -1573,6 +1827,9 @@ menu in alto a destra.*
             if (data.path && state.currentPath === ctx.path
                 && !(state.renameInFlight && state.renameInFlight.session === ctx.session)) {
               state.currentPath = data.path;
+              const activeDoc = docStore.get(activeDocId);
+              if (activeDoc) activeDoc.path = data.path;
+              if (docTabsBar) renderDocTabs();
               window.livePreview.setBaseDir(dirOf(data.path));
             }
           }
@@ -1794,8 +2051,13 @@ menu in alto a destra.*
 
   async function openFile(filePath) {
     if (!filePath) return;
-    if (state.isDirty) {
-      if (!confirm("Ci sono modifiche non salvate. Aprire comunque il file?")) return;
+    // A file that is already open in another tab is raised, not reloaded:
+    // the buffer on screen keeps its edits, so no unsaved-changes question
+    // is needed and nothing can be lost.
+    const existing = findTabByPath(filePath);
+    if (existing) {
+      activateTab(existing);
+      return;
     }
     return openFileNow(filePath);
   }
@@ -1825,12 +2087,15 @@ menu in alto a destra.*
     // Another document was adopted meanwhile (new, another open, rename):
     // this response no longer describes what the user is editing.
     if (!sameDocument(start)) return;
-    // Typing while the file was loading must not be discarded silently.
-    if (state.bufferRevision !== start.revision || editor.value !== start.content) {
-      if (!confirm("Hai modificato il documento mentre il file veniva aperto. Aprire comunque il nuovo file e perdere queste modifiche?")) {
-        return;
-      }
-    }
+
+    // The file opens in its own tab. Whatever was typed while it was loading
+    // (or before) stays in the previous tab's snapshot: nothing is discarded,
+    // so the old dirty-buffer and mid-load confirmations are gone by design.
+    const id = nextDocId++;
+    docStore.set(id, newDocEntry());
+    tabOrder.push(id);
+    snapshotActiveDoc();
+    activeDocId = id;
 
     beginDocumentSession();
     window.typewriter.invalidate();
@@ -1844,6 +2109,7 @@ menu in alto a destra.*
     updateDocTitle();
     updateAllNow();
     window.typewriter.centerCaret(true);
+    renderDocTabs();
     editor.focus();
     if (sideDrawer && !sideDrawer.classList.contains("collapsed")) {
       toggleDrawer();
@@ -1851,14 +2117,16 @@ menu in alto a destra.*
   }
 
   function newDocument() {
-    if (state.isDirty) {
-      if (!confirm("Ci sono modifiche non salvate. Creare un nuovo documento?")) {
-        return;
-      }
-    }
+    // A new document opens in its own tab: the current buffer is snapshotted
+    // into its tab, so there is nothing to confirm and nothing to lose.
+    state.openSeq += 1;
+    const id = nextDocId++;
+    docStore.set(id, newDocEntry());
+    tabOrder.push(id);
+    snapshotActiveDoc();
+    activeDocId = id;
     // Invalidate pending opens (their responses would otherwise adopt a file
     // the user is no longer waiting for) and every timer of the old document.
-    state.openSeq += 1;
     beginDocumentSession();
     window.typewriter.invalidate();
     editor.value = "";
@@ -1870,6 +2138,7 @@ menu in alto a destra.*
     window.livePreview.setBaseDir(state.defaultDir || "");
     updateDocTitle();
     updateAllNow();
+    renderDocTabs();
     editor.focus();
   }
 
@@ -2692,6 +2961,10 @@ menu in alto a destra.*
       closeAllDropdowns();
       exportStandaloneHtml();
     });
+    document.getElementById("actionExportPdf")?.addEventListener("click", () => {
+      closeAllDropdowns();
+      exportPdf();
+    });
     document.getElementById("actionPrint")?.addEventListener("click", () => {
       closeAllDropdowns();
       printDocument();
@@ -2765,15 +3038,54 @@ ${rendered}
 
   // One print path for the menu and the Ctrl+P shortcut: the preview must be
   // rendered before printing, otherwise Focus mode printed a blank page.
+  // The print CSS (@page margin 0 + internal padding) keeps the browser's own
+  // date/title footer out and paginates the whole document.
   function printDocument() {
     window.livePreview.render(editor.value);
+    const prevTitle = document.title;
+    // The browser's "Save as PDF" filename comes from the document title:
+    // name it after the document, not the app.
+    document.title = (baseName(state.currentPath) || "Documento").replace(/\.md$/i, "");
     document.body.classList.add("printing");
-    const cleanup = () => document.body.classList.remove("printing");
+    const cleanup = () => {
+      document.body.classList.remove("printing");
+      document.title = prevTitle;
+    };
     window.addEventListener("afterprint", cleanup, { once: true });
     setTimeout(() => {
       window.print();
       setTimeout(cleanup, 1000);
     }, 60);
+  }
+
+  // Direct PDF export: the backend renders the *buffer* (unsaved edits and
+  // untitled documents included) into a real multi-page PDF and answers with
+  // a download, so no printer dialog is involved.
+  async function exportPdf() {
+    const base = (baseName(state.currentPath) || "Documento.md")
+      .replace(/\.(md|markdown)$/i, "") || "documento";
+    setSaveStatus("● Esportazione PDF...", "saving");
+    try {
+      const res = await fetch("/api/export/pdf", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({ content: editor.value, filename: base }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = base + ".pdf";
+      document.body.appendChild(a); // Firefox downloads only in-document anchors
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      alert("Esportazione PDF non riuscita: " + e);
+    } finally {
+      restoreSaveStatus();
+    }
   }
 
   function setupModals() {
@@ -2829,11 +3141,17 @@ ${rendered}
     });
 
     // Closing the window with unsaved edits used to lose them silently.
+    // With tabs, every open document counts: the on-screen buffer is
+    // snapshotted first so its edits are inspected like the others'.
     window.addEventListener("beforeunload", (e) => {
-      if (!state.isDirty && state.bufferRevision === state.savedRevision) return;
-      e.preventDefault();
-      e.returnValue = "";
-      return "";
+      snapshotActiveDoc();
+      for (const doc of docStore.values()) {
+        if (doc.isDirty || doc.bufferRevision !== doc.savedRevision) {
+          e.preventDefault();
+          e.returnValue = "";
+          return "";
+        }
+      }
     });
   }
 

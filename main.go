@@ -34,7 +34,7 @@ import (
 var embeddedWebFS embed.FS
 
 var (
-	version      = "1.1.1"
+	version      = "1.2.0"
 	activeFileMu sync.RWMutex
 	activePath   string
 	activeDir    string
@@ -2366,6 +2366,34 @@ func setupMux() *http.ServeMux {
 	}))
 
 	mux.HandleFunc("/api/internal/open", handleInternalOpen)
+
+	// PDF export. The client posts the *buffer* (not the disk file), so the
+	// PDF reflects the edits on screen, including an untitled document. The
+	// generated file is a download, never a write into the workspace: no path
+	// policy applies, only the same body cap and token as the other APIs.
+	mux.HandleFunc("/api/export/pdf", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Content  string `json:"content"`
+			Filename string `json:"filename"`
+		}
+		if err := decodeJSONBody(w, r, &req); err != nil {
+			return // decodeJSONBody already answered 413/400
+		}
+		name := suggestedPDFName(req.Filename)
+		pdf, err := markdownToPDF(req.Content, strings.TrimSuffix(name, ".pdf"))
+		if err != nil {
+			http.Error(w, "pdf generation failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+		w.Header().Set("Content-Length", strconv.Itoa(len(pdf)))
+		_, _ = w.Write(pdf)
+	}))
 
 	// Embedded web assets
 	webContent, err := fs.Sub(embeddedWebFS, "web")

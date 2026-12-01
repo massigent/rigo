@@ -8,6 +8,13 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+
+// Labels of the document tab strip, left to right. The document-session tests
+// pin the new multi-tab semantics: opening a file never discards the buffer
+// that is already on screen.
+function tabLabels(app) {
+  return [...app.document.querySelectorAll(".doc-tab .doc-tab-label")].map((el) => el.textContent);
+}
 const {
   createApp,
   deferRoute,
@@ -208,7 +215,7 @@ test("two opens resolved in reverse order: the newest accepted open wins", async
   assert.equal(app.value(), "gamma");
 });
 
-test("typing while a file is loading is not lost silently", async (t) => {
+test("opening a file while typing preserves both documents in their own tabs", async (t) => {
   const app = await createApp();
   t.after(() => app.close());
 
@@ -220,54 +227,83 @@ test("typing while a file is loading is not lost silently", async (t) => {
   assert.equal(app.beforeUnloadBlocked(), true);
 
   const confirmsBefore = app.confirmMessages.length;
-  app.confirmAnswers.push(false);
   files.at(0).resolve(jsonResponse({ path: "/docs/b.md", content: "beta", mod_time: 2000 }));
   await app.flush();
 
-  assert.equal(app.confirmMessages.length, confirmsBefore + 1, "the race is confirmed again");
-  assert.equal(app.pathLabel(), "/docs/a.md", "the open is cancelled");
-  assert.equal(app.value(), "alpha local");
-  assert.equal(app.beforeUnloadBlocked(), true);
-
-  // With explicit consent the file is opened and the typed text is dropped.
-  app.confirmAnswers.push(true, true);
-  app.emitSse("/docs/b.md");
-  await app.flush();
-  files.at(1).resolve(jsonResponse({ path: "/docs/b.md", content: "beta", mod_time: 2000 }));
-  await app.flush();
-
+  // Tabs: nothing is discarded, so no confirmation is needed at all. The new
+  // file takes the screen, the edited buffer stays in its own tab.
+  assert.equal(app.confirmMessages.length, confirmsBefore, "opening a new tab needs no consent");
   assert.equal(app.pathLabel(), "/docs/b.md");
   assert.equal(app.value(), "beta");
+  assert.equal(app.beforeUnloadBlocked(), true, "the edited first tab keeps the guard armed");
+
+  // Switching back to the first tab restores the typed text untouched.
+  assert.deepEqual(tabLabels(app), ["a.md", "b.md"]);
+  app.document.querySelectorAll(".doc-tab")[0].click();
+  await app.flush();
+  assert.equal(app.pathLabel(), "/docs/a.md");
+  assert.equal(app.value(), "alpha local");
+  // Coming back flushes the dirty buffer right away: the guard disarms once
+  // the edit is safely on disk, not because it was lost.
+  assert.equal(app.saveCalls().length, 1, "reactivation flushes the dirty tab");
+  assert.equal(app.lastSave().body.path, "/docs/a.md");
+  assert.equal(app.lastSave().body.content, "alpha local");
+  await app.advance(600);
   assert.equal(app.beforeUnloadBlocked(), false);
 });
 
-test("pending autosave is invalidated by a document change and reopening the same path starts a new session", async (t) => {
+// Clicking the already-active document is a no-op: no reload, no data loss,
+// and the pending autosave of the very same session keeps running.
+test("opening the active file again neither reloads it nor drops its pending autosave", async (t) => {
   const app = await createApp({ recents: ["/docs/a.md"] });
   t.after(() => app.close());
 
-  const saves = deferRoute(app, "POST /api/save");
   app.append("!"); // debounce pending, nothing sent yet
 
-  const files = deferRoute(app, "GET /api/file");
-  app.document.querySelector("#recentsList li").click(); // reopen the same file
+  app.document.querySelector("#recentsList li").click(); // same file, same tab
   await app.flush();
-  assert.equal(files.count, 1);
-  files.at(0).resolve(jsonResponse({ path: "/docs/a.md", content: "alpha", mod_time: 4000 }));
-  await app.flush();
+  assert.equal(app.callsTo("GET", "/api/file").length, 0, "the active file is not re-read");
+  assert.equal(app.value(), "alpha!");
+  assert.equal(app.status(), "● Salvataggio...", "the debounce of the same session is still armed");
 
   await app.advance(600);
-  assert.equal(app.saveCalls().length, 0, "the old debounced save must not run");
+  assert.equal(app.saveCalls().length, 1, "the debounce of the same session still runs");
+  assert.equal(app.lastSave().body.content, "alpha!");
   assert.equal(app.status(), "● Salvato");
-
-  // The new session uses the revision of the reopened document.
-  app.append("!");
-  await app.advance(600);
-  assert.equal(app.saveCalls().length, 1);
-  assert.equal(app.lastSave().body.expected_revision, revOf("alpha"));
+  assert.equal(app.beforeUnloadBlocked(), false);
 });
 
-test("a save of the previous session cannot stamp its mtime on a reopened document", async (t) => {
-  const app = await createApp({ recents: ["/docs/a.md"] });
+test("opening another file suspends the pending autosave of the left tab, which flushes on return", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  const files = deferRoute(app, "GET /api/file");
+  app.append("!"); // debounce pending, nothing sent yet
+
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  assert.equal(files.count, 1);
+  files.at(0).resolve(jsonResponse({ path: "/docs/b.md", content: "beta", mod_time: 2000 }));
+  await app.flush();
+
+  await app.advance(600);
+  assert.equal(app.saveCalls().length, 0, "the left tab's debounced save must not run behind the new tab");
+  assert.equal(app.pathLabel(), "/docs/b.md");
+
+  // The left tab still owns its edit; coming back to it flushes the buffer.
+  app.document.querySelectorAll(".doc-tab")[0].click();
+  await app.flush();
+  assert.equal(app.value(), "alpha!");
+  assert.equal(app.saveCalls().length, 1, "reactivating a dirty tab flushes it");
+  assert.equal(app.lastSave().body.path, "/docs/a.md");
+  assert.equal(app.lastSave().body.content, "alpha!");
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha"));
+  await app.advance(600);
+  assert.equal(app.beforeUnloadBlocked(), false);
+});
+
+test("a save of the previous session cannot stamp its baseline on another document", async (t) => {
+  const app = await createApp();
   t.after(() => app.close());
 
   const saves = deferRoute(app, "POST /api/save");
@@ -276,9 +312,9 @@ test("a save of the previous session cannot stamp its mtime on a reopened docume
   assert.equal(app.saveCalls().length, 1);
 
   const files = deferRoute(app, "GET /api/file");
-  app.document.querySelector("#recentsList li").click(); // same path, new session
+  app.emitSse("/docs/b.md"); // new tab: the save of A is still on the wire
   await app.flush();
-  files.at(0).resolve(jsonResponse({ path: "/docs/a.md", content: "disk", mod_time: 4000 }));
+  files.at(0).resolve(jsonResponse({ path: "/docs/b.md", content: "disk", mod_time: 2000 }));
   await app.flush();
 
   saves.at(0).resolve(saveOk("/docs/a.md", 1111));
@@ -289,6 +325,7 @@ test("a save of the previous session cannot stamp its mtime on a reopened docume
 
   app.append("new");
   await app.advance(600);
+  assert.equal(app.lastSave().body.path, "/docs/b.md");
   assert.equal(app.lastSave().body.expected_revision, revOf("disk"), "the stale save baseline was not applied");
 });
 
@@ -421,24 +458,26 @@ test("an untitled buffer never autosaves, opens no dialog, and SSE still opens f
   assert.equal(app.fsModalOpen(), false, "no 'Save as' dialog is popped by the timer");
   assert.equal(app.beforeUnloadBlocked(), true);
 
-  // Local edits + a forwarded file: the user is asked first.
+  // A forwarded file opens immediately in its own tab: the untitled buffer
+  // stays in its tab, so no consent is needed and nothing can be lost.
   const files = deferRoute(app, "GET /api/file");
-  app.confirmAnswers.push(false);
   app.emitSse("/docs/b.md");
   await app.flush();
-  assert.equal(files.count, 0, "no request without consent");
-  assert.equal(app.value().endsWith("x"), true);
-
-  app.confirmAnswers.push(true);
-  app.emitSse("/docs/b.md");
-  await app.flush();
-  assert.equal(files.count, 1);
+  assert.equal(files.count, 1, "opening a new tab needs no consent");
   files.at(0).resolve(jsonResponse({ path: "/docs/b.md", content: "beta", mod_time: 2000 }));
   await app.flush();
 
   assert.equal(app.pathLabel(), "/docs/b.md");
   assert.equal(app.value(), "beta");
-  assert.equal(app.beforeUnloadBlocked(), false);
+  assert.deepEqual(tabLabels(app), ["Senza titolo.md", "b.md"]);
+  assert.equal(app.beforeUnloadBlocked(), true, "the edited untitled tab keeps the guard armed");
+
+  // The untitled edit is still there, in its own tab.
+  app.document.querySelectorAll(".doc-tab")[0].click();
+  await app.flush();
+  assert.equal(app.pathLabel(), "Senza titolo");
+  assert.equal(app.value().endsWith("x"), true);
+  assert.equal(app.saveCalls().length, 0, "the untitled buffer still never writes");
 });
 
 test("a failed follow-up keeps the newest text dirty and does not retry", async (t) => {

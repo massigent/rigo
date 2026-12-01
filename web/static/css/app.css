@@ -433,7 +433,7 @@ body.is-typing .status-bar:not(:hover) {
 /* ------------------------------------------------------------- 6. Workspace & Panes */
 .workspace-container {
   position: absolute;
-  top: 48px;
+  top: 80px; /* HUD (48px) + document tab bar (32px) */
   bottom: 28px;
   left: 0;
   right: 0;
@@ -945,7 +945,7 @@ body.typewriter-active .preview-scroll-wrapper {
 /* ------------------------------------------------------------- 9. Slide-out Drawer */
 .side-drawer {
   position: fixed;
-  top: 48px;
+  top: 80px; /* HUD (48px) + document tab bar (32px) */
   bottom: 28px;
   left: 0;
   width: 320px;
@@ -1500,31 +1500,133 @@ body.typewriter-active .preview-scroll-wrapper {
   border-color: var(--accent);
 }
 
-/* ------------------------------------------------------------- 12. Print Styles */
+/* ------------------------------------------------------------- 12. Document tabs */
+.doc-tabs {
+  position: fixed;
+  top: 48px;
+  left: 0;
+  right: 0;
+  height: 32px;
+  background: var(--hud-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  z-index: 95;
+}
+
+.doc-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.doc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.doc-tab:hover {
+  background: var(--border);
+  color: var(--fg);
+}
+
+.doc-tab.active {
+  background: var(--accent-light);
+  border-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.doc-tab .doc-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.doc-tab .doc-tab-dirty {
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.doc-tab .doc-tab-close {
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 3px;
+  padding: 1px 3px;
+  color: var(--fg-secondary);
+}
+
+.doc-tab .doc-tab-close:hover {
+  background: var(--border-strong);
+  color: var(--fg);
+}
+
+/* ------------------------------------------------------------- 13. Print Styles */
+/*
+ * @page margin 0 plus internal padding: the browser's own header/footer
+ * (date, title, URL) has no margin band to land in, so it is not printed and
+ * nothing overlaps the text. All the app chrome is hidden; the content pane
+ * must be allowed to grow past one viewport (html/body keep overflow:hidden
+ * on screen, which clipped the print to a single page).
+ */
+@page {
+  size: A4;
+  margin: 0;
+}
+
 @media print {
-  .zen-hud, .status-bar, .side-drawer, .modal-backdrop, .btn-copy-code, .drawer-overlay {
+  .zen-hud, .status-bar, .side-drawer, .modal-backdrop, .btn-copy-code, .drawer-overlay, .doc-tabs {
     display: none !important;
+  }
+  html, body {
+    overflow: visible !important;
+    height: auto !important;
   }
   .workspace-container {
     position: static;
     display: block;
     height: auto;
+    overflow: visible !important;
   }
   .raw-pane {
     display: none !important;
   }
   /* Two classes so this beats .pane.hidden (both !important, later wins).
-     Printing from Focus/raw mode used to produce a blank page. */
+     Printing from Focus/raw mode used to produce a blank page. The pane itself
+     must also lose the screen clip (overflow/height), or only the first page
+     of a long document comes out of the printer. */
   .pane.preview-pane,
   body.printing .pane.preview-pane {
     display: block !important;
     border: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    position: static !important;
   }
   .preview-pane {
     padding: 0 !important;
-    height: auto !important;
   }
-  .preview-scroll-wrapper {
+  .preview-scroll-wrapper,
+  body.typewriter-active .preview-scroll-wrapper {
     padding: 0 !important;
     height: auto !important;
     max-height: none !important;
@@ -1533,7 +1635,9 @@ body.typewriter-active .preview-scroll-wrapper {
   .preview-content {
     max-width: none !important;
     margin: 0 !important;
-    padding: 0 !important;
+    /* The @page margin is zeroed (no browser header/footer): the page margins
+     * live here, so the text never touches the paper edge. */
+    padding: 16mm 15mm !important;
   }
   .preview-content pre {
     white-space: pre-wrap;

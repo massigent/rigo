@@ -57,13 +57,13 @@ documenti non lasciano mai la macchina: local-first per architettura, non per pr
 ## Scarica
 
 I pacchetti precompilati per **Linux, Windows e macOS** sono nella
-[pagina dei rilasci](https://github.com/massigent/rigo/releases/latest) (attualmente v1.1.1), con
+[pagina dei rilasci](https://github.com/massigent/rigo/releases/latest) (attualmente v1.2.0), con
 `SHA256SUMS` per la verifica:
 
 | Sistema | Pacchetto | Installazione |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.1.1-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.1.1-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.0-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.0-1.x86_64.rpm` |
 | Qualsiasi Linux | `Rigo-x86_64.AppImage` | `chmod +x` e via (nessuna installazione; `APPIMAGE_EXTRACT_AND_RUN=1` senza FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Esegui l'installatore dal tuo account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Estrai, sposta `Rigo.app` in Applicazioni |
@@ -96,8 +96,8 @@ primo avvio.
   servito dall'app: niente immagini rotte, niente percorsi da indovinare.
 - **Formule matematiche** — il TeX inline `$E=mc^2$` e in blocco `$$…$$` è protetto dal parsing
   Markdown e mostrato come sorgente TeX formattato (KaTeX è in roadmap).
-- **Indice dinamico** (`Ctrl+Shift+O`) — indice del documento in tempo reale, con salto diretto
-  alle sezioni.
+- **Indice dinamico** (`Ctrl+Shift+O`) — indice del documento in tempo reale, con salto diretto alle sezioni.
+- **Schede documenti** — ogni file si apre nella propria scheda, con il proprio buffer, la propria revisione e il proprio stato; cambiare scheda non chiude né sovrascrive il documento su cui stavi scrivendo (una scheda lasciata con modifiche non salvate viene salvata automaticamente al rientro).
 
 ### Uso locale e sicurezza dei dati
 - **Un eseguibile** — un binario Go serve l'interfaccia nel tuo browser; non serve installare
@@ -133,7 +133,8 @@ primo avvio.
 | `Ctrl/Cmd + Shift + S` | Salva con nome (scrive una copia) |
 | `Ctrl/Cmd + O` | Apri un file Markdown |
 | `Ctrl/Cmd + N` | Nuovo documento |
-| `Ctrl/Cmd + P` | Stampa / salva come PDF (sempre renderizzato) |
+| `Ctrl/Cmd + P` | Stampa (sempre renderizzata, multi-pagina) |
+| Menu: Esporta come PDF | Esportazione PDF diretta — un vero PDF multi-pagina scaricato in un clic, senza dialogo di stampa |
 | `Ctrl/Cmd + D` | Cicla il focus: spento → frase → paragrafo |
 | `Ctrl/Cmd + T` | Attiva/disattiva lo scorrimento a macchina da scrivere |
 | `Ctrl + Alt + T` | Attiva/disattiva il suono meccanico |
@@ -173,6 +174,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 
 | Versione | Focus |
 | :--- | :--- |
+| [1.2.0](docs/releases/v1.2.0.md) | **Schede documenti ed esportazione PDF diretta**: ogni file si apre nella propria scheda con il proprio stato, e il buffer a schermo diventa un vero PDF multi-pagina in un clic — senza strumenti esterni. |
 | [1.1.1](docs/releases/v1.1.1.md) | **Gli aggiornamenti conservano le preferenze**: il profilo del browser — tema, font, vista, typewriter, focus, suono — viene portato dal vecchio nome invece di essere ricreato. |
 | [1.1.0](docs/releases/v1.1.0.md) | **Il cambio nome in Rigo**: rilascio MIT, font IBM Plex (SIL OFL), logo originale generato, nomi dei temi neutrali — le preferenze migrano automaticamente. |
 | [1.0.6](docs/releases/v1.0.6.md) | Prestazioni: avvio e percorsi caldi per battuta sui documenti grandi. |
@@ -187,7 +189,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 - Trova e sostituisci (con regex) e un obiettivo di conteggio parole.
 - Un passaggio lessicale su cliché e riempitivi per la prosa.
 - Editing delle tabelle, drag & drop delle immagini, barra laterale con fissaggi e filtri `#tag`.
-- Export in PDF/DOCX via Pandoc.
+- Export in DOCX via Pandoc.
 
 ## 📄 Licenza
 

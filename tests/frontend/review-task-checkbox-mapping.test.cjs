@@ -464,10 +464,12 @@ test("review: a document switch with identical text invalidates old nodes before
   assert.equal(app.value(), "- [x] same");
 
   // Back to A: the node that produced the edited B preview must be dead too.
+  // A is already open in its tab: the SSE open raises it instead of re-reading
+  // it, and B's unsaved edit stays in B's tab.
   app.emitSse("/docs/a.md");
   await app.flush();
   assert.equal(app.pathLabel(), "/docs/a.md");
-  assert.equal(app.value(), same, "A is reloaded from disk");
+  assert.equal(app.value(), same, "A returns as its own tab, B keeps its edit in B");
   const newA = boxes(app)[0];
   assert.notEqual(newA, newB);
   const backInputs = countInputs(app);
@@ -475,7 +477,7 @@ test("review: a document switch with identical text invalidates old nodes before
   await app.flush();
   assert.equal(app.value(), same, "the B node must not edit A");
   assert.equal(backInputs.value, 0);
-  assert.equal(app.beforeUnloadBlocked(), false, "the stale click must not dirty A");
+  assert.equal(app.beforeUnloadBlocked(), true, "B's unsaved edit keeps the guard armed");
   backInputs.stop();
   newA.click();
   await app.flush();

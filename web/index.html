@@ -110,13 +110,17 @@
           <button id="actionSaveAs" class="dropdown-item">📑 Salva con nome (crea una copia)... <span class="shortcut">Ctrl+Shift+S</span></button>
           <div class="dropdown-sep"></div>
           <button id="actionExportHtml" class="dropdown-item">🌐 Export Standalone HTML</button>
-          <button id="actionPrint" class="dropdown-item">🖨 Print / Save as PDF <span class="shortcut">Ctrl+P</span></button>
+          <button id="actionExportPdf" class="dropdown-item">📄 Esporta come PDF</button>
+          <button id="actionPrint" class="dropdown-item">🖨 Stampa... <span class="shortcut">Ctrl+P</span></button>
           <div class="dropdown-sep"></div>
           <button id="actionFullscreen" class="dropdown-item">⛶ Fullscreen Zen <span class="shortcut">F11</span></button>
         </div>
       </div>
     </div>
   </header>
+
+  <!-- Document tabs: every open file keeps its own buffer and revision state -->
+  <div id="docTabs" class="doc-tabs" role="tablist" aria-label="Documenti aperti"></div>
 
   <!-- Slide-Out Navigation Drawer (Outline & Files) -->
   <aside id="sideDrawer" class="side-drawer collapsed">

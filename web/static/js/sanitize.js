@@ -35,6 +35,41 @@
 
   var GLOBAL_ATTRS = ["title", "class", "lang", "dir", "align", "colspan", "rowspan", "start", "id"];
 
+  // Ids of the host application (web/index.html), compared case-insensitively:
+  // a document id must never collide with an app id (getElementById and
+  // fragment navigation would otherwise be ambiguous). Keep this list in
+  // sync when ids are added to index.html.
+  var RESERVED_ID_LIST = (
+    "actionExportHtml actionExportPdf actionFullscreen actionNew actionOpen actionPrint actionSave actionSaveAs " +
+    "actionsMenu audioIcon boxAvgWordLen boxChars boxCharsNoSpaces boxParagraphs boxReadTime boxSentences " +
+    "boxSpeakingTime boxWords btnActionsMenu btnAudioToggle btnCloseDrawer btnFocusDim btnFontMenu btnFsCancel " +
+    "btnFsClose btnFsConfirm btnFsNewFolder btnFsUp btnModeLive btnModeRaw btnModeSplit btnTableCancel " +
+    "btnTableInsert btnThemeMenu btnToggleDrawer btnTypewriter docTabs docTitle docTitleBtn drawerOverlay editor " +
+    "editorScrollWrapper fileTree focusBackdrop focusDimLabel fontCurrentLabel fontMenu formattingToolbar " +
+    "fsBreadcrumbs fsFileNameInput fsFileNameSection fsFilterInput fsList fsModal fsModalTitle fsSelectedPath " +
+    "outlineList panelFiles panelOutline panelRecents previewContent previewPane previewScrollWrapper rawPane " +
+    "recentsList saveStatus sideDrawer statReadTime statWords statsModal statsModalClose statsPill statusBar " +
+    "statusChars statusCursorPos statusFilePath statusFocusIndicator statusParagraphs statusSentences " +
+    "statusTypewriterIndicator tabFiles tabOutline tabRecents tableColsInput tableModal tableRowsInput tbBold " +
+    "tbCenter tbH1 tbH2 tbH3 tbItalic tbLink tbOl tbQuote tbTable tbTask tbUl tbUnderline themeCurrentIcon " +
+    "themeMenu typewriterLabel workspace workspaceRoot zenHud"
+  ).split(" ");
+  var RESERVED_IDS = RESERVED_ID_LIST.map(function (id) { return id.toLowerCase(); });
+
+  // Elements nested deeper than this are unwrapped (text kept, tag dropped):
+  // the traversal is iterative, so depth cannot overflow the call stack, and
+  // the cap keeps a pathological document from producing an arbitrarily deep
+  // live DOM either.
+  var MAX_DEPTH = 200;
+
+  function escapeHtmlText(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function isDroppedWithContent(tag) {
     return DROP_WITH_CONTENT.indexOf(tag) !== -1;
   }
@@ -49,6 +84,16 @@
     // ("java\tscript:") before deciding whether the URL is safe.
     value = value.replace(/[\u0000-\u001F\u007F]/g, "").trim();
     if (!value) return null;
+
+    // Scheme-relative ("//host/path") and backslash-led URLs are network
+    // references in disguise, and browsers normalise backslashes to slashes
+    // ("https:\\host" loads https://host): reject both, plus any backslash
+    // before the first "/" of the path. The standalone HTML export carries
+    // no CSP, so this filter is its only protection.
+    if (value.indexOf("//") === 0 || value.indexOf("\\\\") === 0) return null;
+    var firstSlash = value.indexOf("/");
+    var head = firstSlash === -1 ? value : value.slice(0, firstSlash);
+    if (head.indexOf("\\") !== -1) return null;
 
     if (kind === "src") {
       if (/^data:image\/(png|jpeg|jpg|gif|webp|avif|bmp);base64,[a-z0-9+/=\s]+$/i.test(value)) {
@@ -67,24 +112,42 @@
     return value; // relative link
   }
 
-  function cleanElement(el) {
-    var tag = el.tagName.toLowerCase();
+  // Iterative post-order traversal on an explicit stack: children are
+  // cleaned before their parent (they may need dropping even if the parent
+  // is unwrapped), but no call-stack depth is consumed, so a document with
+  // ~10000 nested elements cannot overflow the stack. Elements deeper than
+  // MAX_DEPTH are unwrapped like unknown tags.
+  function cleanElement(root) {
+    var stack = [{ el: root, depth: 0, visited: false }];
+    while (stack.length > 0) {
+      var frame = stack.pop();
+      var el = frame.el;
+      var tag = el.tagName.toLowerCase();
 
-    if (isDroppedWithContent(tag)) {
-      el.remove();
-      return;
+      if (!frame.visited) {
+        if (isDroppedWithContent(tag)) {
+          el.remove();
+          continue;
+        }
+        stack.push({ el: el, depth: frame.depth, visited: true });
+        var kids = Array.prototype.slice.call(el.children);
+        for (var k = kids.length - 1; k >= 0; k--) {
+          stack.push({ el: kids[k], depth: frame.depth + 1, visited: false });
+        }
+        continue;
+      }
+
+      if (!isAllowed(tag) || frame.depth > MAX_DEPTH) {
+        // Unknown tag (custom element, <font>, <marquee>…) or beyond the
+        // depth cap: keep the (cleaned) children, drop the tag itself.
+        el.replaceWith.apply(el, Array.prototype.slice.call(el.childNodes));
+        continue;
+      }
+      filterAttributes(el, tag);
     }
+  }
 
-    // Recurse first: children may need dropping even if this tag is unwrapped.
-    var children = Array.prototype.slice.call(el.children);
-    for (var i = 0; i < children.length; i++) cleanElement(children[i]);
-
-    if (!isAllowed(tag)) {
-      // Unknown tag (custom element, <font>, <marquee>…): keep the text only.
-      el.replaceWith.apply(el, Array.prototype.slice.call(el.childNodes));
-      return;
-    }
-
+  function filterAttributes(el, tag) {
     var allowed = ALLOWED[tag];
     var attrs = Array.prototype.slice.call(el.attributes);
     for (var a = 0; a < attrs.length; a++) {
@@ -114,8 +177,11 @@
           el.removeAttribute("type");
         }
       } else if (name === "id") {
-        // Keep anchors usable but never let a document collide with app ids.
-        if (!/^[A-Za-z][\w:.-]*$/.test(value) || value.indexOf("rigo") === 0) {
+        // Keep anchors usable but never let a document collide with app ids:
+        // the "rigo" prefix and the reserved app ids compare case-insensitively.
+        var lowerId = String(value).toLowerCase();
+        if (!/^[A-Za-z][\w:.-]*$/.test(value) || lowerId.indexOf("rigo") === 0 ||
+            RESERVED_IDS.indexOf(lowerId) !== -1) {
           el.removeAttribute("id");
         }
       }
@@ -130,12 +196,18 @@
   function clean(html) {
     var input = String(html == null ? "" : html);
     if (!input) return "";
-    // DOMParser builds an inert document: no scripts run while parsing.
-    var doc = new DOMParser().parseFromString(input, "text/html");
-    if (!doc || !doc.body) return "";
-    var roots = Array.prototype.slice.call(doc.body.children);
-    for (var i = 0; i < roots.length; i++) cleanElement(roots[i]);
-    return doc.body.innerHTML;
+    try {
+      // DOMParser builds an inert document: no scripts run while parsing.
+      var doc = new DOMParser().parseFromString(input, "text/html");
+      if (!doc || !doc.body) return "";
+      var roots = Array.prototype.slice.call(doc.body.children);
+      for (var i = 0; i < roots.length; i++) cleanElement(roots[i]);
+      return doc.body.innerHTML;
+    } catch (_) {
+      // Fail closed: whatever went wrong, the source is shown as escaped
+      // text, never as markup.
+      return escapeHtmlText(input);
+    }
   }
 
   window.RigoSanitizer = { clean: clean };

@@ -762,7 +762,15 @@ class LivePreviewEngine {
     this.container.querySelectorAll("img").forEach((img) => {
       const raw = img.getAttribute("src") || "";
       if (!raw) return;
-      if (/^(https?:|data:|blob:)/i.test(raw)) {
+      if (/^https?:/i.test(raw)) {
+        // Remote images are blocked by the app CSP (img-src 'self' data:
+        // blob:) — a deliberate offline/privacy choice. Do not present them
+        // as valid images: show the missing-image placeholder instead.
+        img.classList.add("img-missing");
+        img.setAttribute("title", "Immagine remota non caricata (Rigo lavora offline)");
+        return;
+      }
+      if (/^(data:|blob:)/i.test(raw)) {
         img.setAttribute("loading", "lazy");
         return;
       }
@@ -836,14 +844,19 @@ class LivePreviewEngine {
       const btn = document.createElement("button");
       btn.className = "btn-copy-code";
       btn.type = "button";
-      btn.textContent = "Copy";
+      btn.textContent = "Copia";
+      btn.setAttribute("aria-label", "Copia codice");
 
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         const code = pre.querySelector("code")?.textContent || "";
         const done = () => {
-          btn.textContent = "Copied!";
-          setTimeout(() => (btn.textContent = "Copy"), 1800);
+          btn.textContent = "Copiato!";
+          btn.setAttribute("aria-label", "Codice copiato");
+          setTimeout(() => {
+            btn.textContent = "Copia";
+            btn.setAttribute("aria-label", "Copia codice");
+          }, 1800);
         };
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(code).then(done).catch(() => fallback());
@@ -857,7 +870,7 @@ class LivePreviewEngine {
           ta.style.opacity = "0";
           document.body.appendChild(ta);
           ta.select();
-          try { document.execCommand("copy"); done(); } catch (_) {}
+          try { if (document.execCommand("copy")) done(); } catch (_) {}
           document.body.removeChild(ta);
         }
       });

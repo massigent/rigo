@@ -195,20 +195,39 @@ func winAnsiByte(r rune) (byte, bool) {
 	return 0, false
 }
 
+// pdfStats counts what the WinAnsi-only export cannot represent: runes
+// dropped for lack of a WinAnsi byte (emoji, CJK, ...) and images replaced
+// by a "[immagine: ...]" text placeholder. Surfaced to the client as the
+// X-Rigo-Pdf-Dropped-Chars / X-Rigo-Pdf-Images response headers.
+type pdfStats struct {
+	DroppedChars   int
+	ReplacedImages int
+}
+
 // toWinAnsi encodes s into WinAnsi bytes, dropping runes that have no
 // representation (astral-plane symbols such as emoji are skipped outright).
 func toWinAnsi(s string) string {
+	out, _ := toWinAnsiCounted(s)
+	return out
+}
+
+// toWinAnsiCounted is toWinAnsi plus the number of dropped runes.
+func toWinAnsiCounted(s string) (string, int) {
 	var b strings.Builder
 	b.Grow(len(s))
+	dropped := 0
 	for _, r := range s {
 		if r >= 0x10000 {
+			dropped++
 			continue
 		}
 		if c, ok := winAnsiByte(r); ok {
 			b.WriteByte(c)
+		} else {
+			dropped++
 		}
 	}
-	return b.String()
+	return b.String(), dropped
 }
 
 // escapePDF escapes a WinAnsi string for a PDF literal and keeps the file
@@ -247,7 +266,17 @@ type pdfRun struct {
 }
 
 func plainRun(text string, font string, size float64, color [3]float64) pdfRun {
-	return pdfRun{font: font, size: size, color: color, text: toWinAnsi(text)}
+	return plainRunCounted(text, font, size, color, nil)
+}
+
+// plainRunCounted is plainRun that also records dropped runes in stats
+// (when non-nil).
+func plainRunCounted(text string, font string, size float64, color [3]float64, stats *pdfStats) pdfRun {
+	encoded, dropped := toWinAnsiCounted(text)
+	if stats != nil {
+		stats.DroppedChars += dropped
+	}
+	return pdfRun{font: font, size: size, color: color, text: encoded}
 }
 
 func isWordChar(c byte) bool {
@@ -259,10 +288,16 @@ func isWordChar(c byte) bool {
 // ![alt](url) → "[immagine: alt]", and drops other <html> tags.
 // Intraword underscores (snake_case) are literal, per CommonMark.
 func inlineRuns(src string, font string, size float64, color [3]float64) []pdfRun {
+	return inlineRunsCounted(src, font, size, color, nil)
+}
+
+// inlineRunsCounted is inlineRuns that also records dropped runes and
+// replaced images in stats (when non-nil).
+func inlineRunsCounted(src string, font string, size float64, color [3]float64, stats *pdfStats) []pdfRun {
 	var runs []pdfRun
 	add := func(text string, f string) {
 		if text != "" {
-			runs = append(runs, plainRun(text, f, size, color))
+			runs = append(runs, plainRunCounted(text, f, size, color, stats))
 		}
 	}
 
@@ -299,7 +334,7 @@ func inlineRuns(src string, font string, size float64, color [3]float64) []pdfRu
 		}
 		if c == '`' {
 			if end := strings.IndexByte(rest[1:], '`'); end >= 0 {
-				runs = append(runs, plainRun(src[i+1:i+1+end], fontCourier, size-1.5, pdfInk))
+				runs = append(runs, plainRunCounted(src[i+1:i+1+end], fontCourier, size-1.5, pdfInk, stats))
 				i += 1 + end + 1
 				continue
 			}
@@ -312,8 +347,11 @@ func inlineRuns(src string, font string, size float64, color [3]float64) []pdfRu
 		}
 		if c == '!' && len(rest) > 1 && rest[1] == '[' {
 			if alt, _, next, ok := parseLink(rest[1:]); ok {
+				if stats != nil {
+					stats.ReplacedImages++
+				}
 				add("[immagine: "+alt+"]", font)
-				i += next
+				i += 1 + next // consumed count is relative to rest[1:] (the '!')
 				continue
 			}
 		}
@@ -334,6 +372,9 @@ func inlineRuns(src string, font string, size float64, color [3]float64) []pdfRu
 			m := src[j]
 			if m == '*' || m == '`' || m == '<' || m == '[' {
 				break
+			}
+			if m == '!' && j+1 < len(src) && src[j+1] == '[' {
+				break // let the image branch above claim "![alt](url)"
 			}
 			if m == '_' && !(j > 0 && isWordChar(src[j-1])) {
 				break
@@ -756,6 +797,7 @@ type pdfBuilder struct {
 	pages [][]string
 	cur   []string
 	y     float64
+	stats *pdfStats
 }
 
 func (b *pdfBuilder) newPage() {
@@ -833,7 +875,7 @@ func (b *pdfBuilder) drawTable(rows [][]string) {
 		var runs []pdfRun
 		for ci := 0; ci < nCols; ci++ {
 			if ci > 0 {
-				runs = append(runs, plainRun(cellGap, fontHelvetica, pdfBodySize-1, pdfGray))
+				runs = append(runs, plainRunCounted(cellGap, fontHelvetica, pdfBodySize-1, pdfGray, b.stats))
 			}
 			if ci >= len(row) || row[ci] == "" {
 				continue
@@ -842,7 +884,7 @@ func (b *pdfBuilder) drawTable(rows [][]string) {
 			if ri == 0 {
 				font = fontBold
 			}
-			runs = append(runs, inlineRuns(row[ci], font, pdfBodySize, pdfBlack)...)
+			runs = append(runs, inlineRunsCounted(row[ci], font, pdfBodySize, pdfBlack, b.stats)...)
 		}
 		b.drawBody(wrapRuns(runs, pdfBodyW), pdfMargin, pdfBodyLead)
 		if ri == 0 {
@@ -856,7 +898,15 @@ func (b *pdfBuilder) drawTable(rows [][]string) {
 }
 
 func markdownToPDF(src string, title string) ([]byte, error) {
-	b := &pdfBuilder{}
+	pdf, _, err := markdownToPDFWithStats(src, title)
+	return pdf, err
+}
+
+// markdownToPDFWithStats is markdownToPDF plus the loss counters (dropped
+// runes and replaced images) for the rendered content and the title.
+func markdownToPDFWithStats(src string, title string) ([]byte, pdfStats, error) {
+	var stats pdfStats
+	b := &pdfBuilder{stats: &stats}
 	b.newPage()
 
 	for _, blk := range parseMarkdown(src) {
@@ -866,7 +916,7 @@ func markdownToPDF(src string, title string) ([]byte, error) {
 			lead := size * 1.3
 			b.ensureRoom(before + lead)
 			b.y -= before
-			for _, line := range wrapRuns(inlineRuns(blk.text, font, size, pdfBlack), pdfBodyW) {
+			for _, line := range wrapRuns(inlineRunsCounted(blk.text, font, size, pdfBlack, b.stats), pdfBodyW) {
 				b.ensureRoom(lead)
 				b.emit(pdfMargin, b.y-lead+size*0.25, line)
 				b.y -= lead
@@ -874,12 +924,12 @@ func markdownToPDF(src string, title string) ([]byte, error) {
 			b.y -= after
 
 		case mdPara:
-			lines := wrapRuns(inlineRuns(blk.text, fontHelvetica, pdfBodySize, pdfBlack), pdfBodyW)
+			lines := wrapRuns(inlineRunsCounted(blk.text, fontHelvetica, pdfBodySize, pdfBlack, b.stats), pdfBodyW)
 			b.drawBody(lines, pdfMargin, pdfBodyLead)
 			b.y -= 7
 
 		case mdQuote:
-			lines := wrapRuns(inlineRuns(blk.text, fontItalic, pdfBodySize, pdfGray), pdfBodyW-pdfQuoteIndent)
+			lines := wrapRuns(inlineRunsCounted(blk.text, fontItalic, pdfBodySize, pdfGray, b.stats), pdfBodyW-pdfQuoteIndent)
 			for _, line := range lines {
 				b.ensureRoom(pdfBodyLead)
 				b.cur = append(b.cur, fmt.Sprintf("0.50 0.50 0.92 rg %.2f %.2f 2.4 %.2f re f 0 0 0 rg\n",
@@ -893,7 +943,8 @@ func markdownToPDF(src string, title string) ([]byte, error) {
 			b.ensureRoom(pdfCodeLead + 6)
 			b.y -= 5
 			for _, raw := range blk.code {
-				text := toWinAnsi(raw)
+				text, dropped := toWinAnsiCounted(raw)
+				b.stats.DroppedChars += dropped
 				if strings.TrimSpace(text) == "" {
 					b.y -= 6
 					continue
@@ -913,9 +964,9 @@ func markdownToPDF(src string, title string) ([]byte, error) {
 			if marker == "bullet" {
 				marker = "•"
 			}
-			markerRun := plainRun(marker+" ", fontHelvetica, pdfBodySize, pdfBlack)
+			markerRun := plainRunCounted(marker+" ", fontHelvetica, pdfBodySize, pdfBlack, b.stats)
 			markerW := textWidth(markerRun.font, markerRun.size, markerRun.text)
-			runs := append([]pdfRun{markerRun}, inlineRuns(blk.text, fontHelvetica, pdfBodySize, pdfBlack)...)
+			runs := append([]pdfRun{markerRun}, inlineRunsCounted(blk.text, fontHelvetica, pdfBodySize, pdfBlack, b.stats)...)
 			lines := wrapRuns(runs, pdfBodyW-indent)
 			for li, line := range lines {
 				b.ensureRoom(pdfBodyLead)
@@ -945,7 +996,13 @@ func markdownToPDF(src string, title string) ([]byte, error) {
 		b.pages[pi] = append(b.pages[pi], pageFooter(pi+1, len(b.pages)))
 	}
 
-	return assemblePDF(b.pages, title)
+	// The title travels in the PDF metadata through the same WinAnsi
+	// encoding; count its dropped runes as well.
+	_, titleDropped := toWinAnsiCounted(title)
+	stats.DroppedChars += titleDropped
+
+	pdf, err := assemblePDF(b.pages, title)
+	return pdf, stats, err
 }
 
 func pageFooter(page, total int) string {

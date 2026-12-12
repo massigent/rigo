@@ -1616,7 +1616,17 @@ func removeInstanceLock() {
 // maxBodyBytes bounds the JSON bodies of the write endpoints: a runaway
 // client must not be able to buffer an unbounded payload (twice: raw body
 // plus decoded string) in memory. Generous for any real Markdown document.
+// The same bound refuses oversized documents on /api/file and /api/init,
+// checked from the file size before any content is read into memory.
 const maxBodyBytes = 32 << 20 // 32 MiB
+
+// fileTooLarge reports whether the regular file at path exceeds
+// maxBodyBytes. It stats only (following symlinks, like the reads do) and
+// never reads content, so the check is cheap even for huge files.
+func fileTooLarge(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > maxBodyBytes
+}
 
 // decodeJSONBody reads one JSON request body with a size bound. An oversized
 // body is 413; malformed JSON keeps the historical 400.
@@ -1651,6 +1661,29 @@ func setupMux() *http.ServeMux {
 		// read with exists=false and no revision (the client must not adopt it as
 		// a clean, saveable snapshot).
 		snap := diskSnapshot{}
+		if curPath != "" && fileTooLarge(curPath) {
+			// Refuse before reading: the handshake still delivers the token
+			// (in the error body, like the snapshot_unstable branch below).
+			writeJSON(w, http.StatusRequestEntityTooLarge, struct {
+				InitResponse
+				Success bool   `json:"success"`
+				Error   string `json:"error"`
+				Message string `json:"message,omitempty"`
+			}{
+				InitResponse{
+					Version:    version,
+					Token:      appToken,
+					OS:         runtime.GOOS,
+					ActiveFile: curPath,
+					ActiveDir:  curDir,
+					DefaultDir: defaultSaveDir(curDir),
+				},
+				false,
+				"file_too_large",
+				"the file exceeds the 32 MiB limit and was not read",
+			})
+			return
+		}
 		if curPath != "" {
 			loaded, err := readDiskSnapshot(curPath)
 			if err != nil {
@@ -1720,6 +1753,13 @@ func setupMux() *http.ServeMux {
 
 		if !isSafeMarkdownPath(cleanPath) {
 			http.Error(w, "forbidden: only markdown files are accessible", http.StatusForbidden)
+			return
+		}
+
+		// Refuse oversized files from the size alone, before reading them.
+		if fileTooLarge(cleanPath) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "file_too_large", "", cleanPath, "",
+				"the file exceeds the 32 MiB limit and was not read")
 			return
 		}
 
@@ -1827,7 +1867,25 @@ func setupMux() *http.ServeMux {
 		diskWriteMu.Lock()
 		defer diskWriteMu.Unlock()
 
-		snap, err := readDiskSnapshot(cleanPath)
+		// Symlink policy: saving through a symlink writes the real target and
+		// leaves the link itself untouched. atomicWrite replaces the path it
+		// is given (rename), so writing to the link path would silently
+		// replace the link with a regular file and orphan the target. The
+		// snapshot, the revision check and the read-only policy below all
+		// apply to the real file; responses keep reporting the path the user
+		// asked for (the link). A dangling/unresolvable link is refused here
+		// instead of being replaced.
+		writePath := cleanPath
+		if fi, err := os.Lstat(cleanPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			resolved, err := filepath.EvalSymlinks(cleanPath)
+			if err != nil {
+				writeAPIError(w, http.StatusServiceUnavailable, "snapshot_unstable", "", cleanPath, "", err.Error())
+				return
+			}
+			writePath = resolved
+		}
+
+		snap, err := readDiskSnapshot(writePath)
 		if err != nil {
 			writeAPIError(w, http.StatusServiceUnavailable, "snapshot_unstable", "", cleanPath, "", err.Error())
 			return
@@ -1837,7 +1895,7 @@ func setupMux() *http.ServeMux {
 		// bypasses a content conflict, never the protection of the file. Atomic
 		// save would replace the inode without needing write access to it, so
 		// refusing here is what makes the read-only intent effective.
-		if readOnly, reason := writeProtection(cleanPath, snap); readOnly {
+		if readOnly, reason := writeProtection(writePath, snap); readOnly {
 			writeAPIError(w, http.StatusForbidden, "read_only", "", cleanPath, snap.Revision,
 				"the file is read-only ("+reason+")")
 			return
@@ -1875,7 +1933,7 @@ func setupMux() *http.ServeMux {
 		// Atomic write. A permission/read-only-filesystem error discovered here is
 		// still a refusal (never a success): 403 write_forbidden, distinct from a
 		// content conflict.
-		if err := atomicWrite(cleanPath, []byte(req.Content)); err != nil {
+		if err := atomicWrite(writePath, []byte(req.Content)); err != nil {
 			status, code := writeFailureStatus(err)
 			writeAPIError(w, status, code, "", cleanPath, "", err.Error())
 			return
@@ -1885,7 +1943,7 @@ func setupMux() *http.ServeMux {
 		revision := contentRevision([]byte(req.Content))
 
 		var newModTime int64
-		if fi, err := os.Stat(cleanPath); err == nil {
+		if fi, err := os.Stat(writePath); err == nil {
 			newModTime = fi.ModTime().UnixNano()
 		}
 
@@ -2401,12 +2459,16 @@ func setupMux() *http.ServeMux {
 			return // decodeJSONBody already answered 413/400
 		}
 		name := suggestedPDFName(req.Filename)
-		pdf, err := markdownToPDF(req.Content, strings.TrimSuffix(name, ".pdf"))
+		pdf, stats, err := markdownToPDFWithStats(req.Content, strings.TrimSuffix(name, ".pdf"))
 		if err != nil {
 			http.Error(w, "pdf generation failed", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/pdf")
+		// Loss counters: characters with no WinAnsi representation are omitted
+		// and images become text placeholders; tell the UI so it can warn.
+		w.Header().Set("X-Rigo-Pdf-Dropped-Chars", strconv.Itoa(stats.DroppedChars))
+		w.Header().Set("X-Rigo-Pdf-Images", strconv.Itoa(stats.ReplacedImages))
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 		w.Header().Set("Content-Length", strconv.Itoa(len(pdf)))
 		_, _ = w.Write(pdf)

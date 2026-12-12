@@ -718,7 +718,9 @@
         }
         if (current) {
           updateDocTitle();
-          setSaveStatus("⚠️ Impossibile leggere il documento attivo", "unsaved");
+          setSaveStatus(errData && errData.error === "file_too_large"
+            ? "⚠️ Documento troppo grande: oltre 32 MiB non si apre"
+            : "⚠️ Impossibile leggere il documento attivo", "unsaved");
         }
       }
     } catch (e) {
@@ -2150,7 +2152,16 @@ menu in alto a destra.*
       const res = await apiGet(`/api/file?path=${encodeURIComponent(filePath)}`);
       if (!res.ok) {
         if (seq === state.openSeq && sameDocument(start)) {
-          alert("Impossibile aprire il file specificato.");
+          let tooLarge = false;
+          try {
+            const errData = await res.json();
+            tooLarge = !!errData && errData.error === "file_too_large";
+          } catch (_) {}
+          if (seq === state.openSeq && sameDocument(start)) {
+            alert(tooLarge
+              ? "File troppo grande: supera il limite di 32 MiB e non può essere aperto."
+              : "Impossibile aprire il file specificato.");
+          }
         }
         return;
       }
@@ -3179,6 +3190,16 @@ ${rendered}
         body: JSON.stringify({ content: editor.value, filename: base }),
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
+      // Loss counters from the backend: omitted characters and images
+      // replaced by text placeholders (0 when the headers are absent).
+      const pdfLossCount = (name) => {
+        try {
+          const v = res.headers && typeof res.headers.get === "function" ? res.headers.get(name) : null;
+          return parseInt(v, 10) || 0;
+        } catch (_) { return 0; }
+      };
+      const droppedChars = pdfLossCount("X-Rigo-Pdf-Dropped-Chars");
+      const replacedImages = pdfLossCount("X-Rigo-Pdf-Images");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -3188,6 +3209,13 @@ ${rendered}
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
+      if (droppedChars > 0 || replacedImages > 0) {
+        const parts = [];
+        if (droppedChars > 0) parts.push("Alcuni caratteri non supportati dal PDF sono stati omessi.");
+        if (replacedImages > 0) parts.push("Alcune immagini sono state sostituite da segnaposto testuali.");
+        parts.push("Per un risultato fedele usa Stampa → Salva come PDF.");
+        alert(parts.join(" "));
+      }
     } catch (e) {
       alert("Esportazione PDF non riuscita: " + e);
     } finally {

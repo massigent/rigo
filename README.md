@@ -76,7 +76,8 @@ launch.
 - **Typewriter scrolling** — the active line stays fixed at the centre of the screen; the text
   moves beneath your fingers with sub-pixel caret tracking.
 - **Focus mode** (`Ctrl+D`) — isolate the current sentence or paragraph; the surrounding text
-  gently fades out.
+  gently fades out (sentence focus: ~22–30% residual opacity depending on the theme;
+  paragraph focus: almost fully faded).
 - **Disappearing chrome** — as you type, toolbars and counters fade out completely; move the mouse
   or press `Esc` to bring them back.
 - **Typewriter sound** (`Ctrl+Alt+T`) — synthesized mechanical key clicks and carriage-return bells,

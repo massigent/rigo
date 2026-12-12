@@ -15,7 +15,12 @@ class TypewriterEngine {
   constructor(editor, backdrop) {
     this.editor = editor;
     this.backdrop = backdrop;
-    this.enabled = localStorage.getItem("rigo.typewriter") !== "0"; // Default: ON
+    // Default: ON, except under prefers-reduced-motion where it starts OFF
+    // (an explicitly stored choice always wins).
+    const storedTypewriter = localStorage.getItem("rigo.typewriter");
+    this.enabled = storedTypewriter !== null
+      ? storedTypewriter !== "0"
+      : !TypewriterEngine.prefersReducedMotion();
     this.mirrorDiv = null;
     this.rafId = null;
     // { lineStart, lineTopY, textLen, sel } or null (full measure next time).
@@ -36,6 +41,15 @@ class TypewriterEngine {
       this.mirrorDiv.style.left = "-9999px";
       this.mirrorDiv.style.zIndex = "-1000";
       document.body.appendChild(this.mirrorDiv);
+    }
+  }
+
+  static prefersReducedMotion() {
+    try {
+      return typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -151,7 +165,7 @@ class TypewriterEngine {
       const currentScroll = this.editor.scrollTop;
 
       if (Math.abs(currentScroll - target) > 2) {
-        if (smooth) {
+        if (smooth && !TypewriterEngine.prefersReducedMotion()) {
           this.editor.scrollTo({ top: target, behavior: "smooth" });
         } else {
           this.editor.scrollTop = target;

@@ -1,5 +1,14 @@
 // Rigo — Document Outline / Table of Contents Engine
 
+function prefersReducedMotion() {
+  try {
+    return typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch (_) {
+    return false;
+  }
+}
+
 class OutlineEngine {
   constructor(editor, listContainer, scrollWrapper) {
     this.editor = editor;
@@ -36,14 +45,24 @@ class OutlineEngine {
 
     this.container.innerHTML = "";
     headings.forEach((h) => {
-      const item = document.createElement("div");
+      // A real <button>: natively focusable and activatable from the keyboard
+      // (Tab + Invio/Spazio), unlike the previous click-only <div>.
+      const item = document.createElement("button");
+      item.type = "button";
       item.className = `outline-item level-${h.level}`;
       item.textContent = h.title;
       item.title = `${"#".repeat(h.level)} ${h.title} (Riga ${h.lineIndex + 1})`;
 
-      item.addEventListener("click", () => {
+      const activate = () => {
         if (this.editor.value !== text || !this.container.contains(item)) return;
         this.jumpToHeading(h);
+      };
+      item.addEventListener("click", activate);
+      item.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+          ev.preventDefault();
+          activate();
+        }
       });
 
       this.container.appendChild(item);
@@ -65,7 +84,7 @@ class OutlineEngine {
       const totalLines = this.editor.value.split("\n").length;
       const progress = heading.lineIndex / Math.max(1, totalLines);
       const targetScroll = progress * this.editor.scrollHeight;
-      this.editor.scrollTo({ top: targetScroll, behavior: "smooth" });
+      this.editor.scrollTo({ top: targetScroll, behavior: prefersReducedMotion() ? "auto" : "smooth" });
       if (window.focusDim) {
         window.focusDim.syncScroll();
       }

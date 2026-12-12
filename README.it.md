@@ -77,7 +77,8 @@ primo avvio.
 - **Scorrimento a macchina da scrivere** — la riga attiva resta fissa al centro dello schermo; il
   testo scorre sotto le tue dita con tracciamento sub-pixel del cursore.
 - **Modalità focus** (`Ctrl+D`) — isola la frase o il paragrafo corrente; il testo circostante
-  svanisce delicatamente (opacità 30%).
+  svanisce delicatamente (opacità residua ~22–30% a seconda del tema in modalità frase;
+  quasi azzerata in modalità paragrafo).
 - **Interfaccia Zen** — mentre digiti barre e contatori scompaiono del tutto; muovi il mouse o
   premi `Esc` per riaverli.
 - **Suono meccanico** (`Ctrl+Alt+T`) — ticchettio e campanella di ritorno carrello sintetizzati

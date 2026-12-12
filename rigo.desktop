@@ -9,3 +9,4 @@ Categories=Office;WordProcessor;TextEditor;Utility;
 MimeType=text/markdown;text/plain;text/x-markdown;
 Keywords=markdown;editor;writing;typewriter;focus;
 StartupWMClass=Rigo
+StartupNotify=false

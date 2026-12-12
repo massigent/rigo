@@ -534,7 +534,7 @@ test("review: a valid click is one input and the normal dirty/autosave flow", as
   assert.equal(inputs.value, 1, "exactly one normal input event");
   assert.equal(app.saveCalls().length, savesBefore, "the preview never saves directly");
   assert.equal(app.beforeUnloadBlocked(), true, "the normal dirty flag is set");
-  assert.match(app.statusKind(), /saving/, "the autosave timer is armed by the controller");
+  assert.match(app.statusKind(), /unsaved/, "the debounce doesn't show a write in progress");
 
   await app.advance(700);
   assert.equal(app.saveCalls().length, savesBefore + 1, "exactly one autosave");

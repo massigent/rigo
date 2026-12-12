@@ -264,7 +264,7 @@ test("opening the active file again neither reloads it nor drops its pending aut
   await app.flush();
   assert.equal(app.callsTo("GET", "/api/file").length, 0, "the active file is not re-read");
   assert.equal(app.value(), "alpha!");
-  assert.equal(app.status(), "● Salvataggio...", "the debounce of the same session is still armed");
+  assert.equal(app.status(), "○ Modificato", "waiting for autosave is not a write in progress");
 
   await app.advance(600);
   assert.equal(app.saveCalls().length, 1, "the debounce of the same session still runs");

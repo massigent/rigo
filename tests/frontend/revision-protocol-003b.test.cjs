@@ -272,9 +272,12 @@ test("a late valid init does not replace a document adopted (Save As) while it w
   assert.equal(app.status(), "● Salvato");
   assert.equal(app.value(), "boot document");
   assert.equal(app.beforeUnloadBlocked(), false);
-  assert.equal(
-    app.callsTo("GET", "/api/workspace").filter((c) => c.query.path === "/elsewhere").length,
-    0,
+  app.click("btnToggleDrawer");
+  app.click("tabFiles");
+  await app.flush();
+  assert.deepEqual(
+    app.callsTo("GET", "/api/workspace").map((c) => c.query.path),
+    ["/docs"],
     "the old active_dir is not applied as the adopted document's workspace"
   );
 

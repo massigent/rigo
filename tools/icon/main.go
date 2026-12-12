@@ -1,14 +1,12 @@
-// Command icon generates the Rigo application icon from geometry only.
+// Command icon generates Rigo's original artwork: an ivory R above a warm
+// writing line on a dark blue tile. No fonts or other assets are used.
 //
-// The logo is an original drawing (no third-party artwork): a rounded-square
-// tile holding three text lines — the middle one shorter, centered and
-// accented — which is the product's idea: the line you write on stays in the
-// middle of the screen.
-//
-//	go run ./tools/icon            # writes web/static/img + Rigo.AppDir/rigo.png
+//	go run ./tools/icon                  # refresh the tracked artwork
+//	go run ./tools/icon -png-dir <path>  # generate PNG sizes for packaging
 package main
 
 import (
+	"flag"
 	"fmt"
 	"image"
 	"image/color"
@@ -22,12 +20,12 @@ const size = 1024
 const ss = 4 // supersampling factor for anti-aliasing
 
 var (
-	ink    = color.RGBA{0x15, 0x18, 0x1c, 0xff} // tile
-	paper  = color.RGBA{0xe8, 0xe4, 0xda, 0xff} // dim lines
-	accent = color.RGBA{0x4c, 0xb1, 0xff, 0xff} // the active line
+	inkTop    = color.RGBA{0x22, 0x40, 0x53, 0xff}
+	inkBottom = color.RGBA{0x12, 0x21, 0x37, 0xff}
+	paper     = color.RGBA{0xff, 0xf6, 0xe4, 0xff}
+	accent    = color.RGBA{0xff, 0xc4, 0x77, 0xff}
 )
 
-// roundedRect reports whether (x, y) is inside a rounded rectangle.
 func roundedRect(x, y, x0, y0, x1, y1, r float64) bool {
 	if x < x0 || x > x1 || y < y0 || y > y1 {
 		return false
@@ -38,108 +36,113 @@ func roundedRect(x, y, x0, y0, x1, y1, r float64) bool {
 	return dx*dx+dy*dy <= r*r
 }
 
-// render draws the icon at `n` pixels through supersampling.
+// bowl draws the D-shaped outer and inner contours of the monogram.
+func bowl(x, y, left, shoulder, radius float64) bool {
+	dy := y - 416
+	if x < left || math.Abs(dy) > radius {
+		return false
+	}
+	dx := math.Max(0, x-shoulder)
+	return dx*dx+dy*dy <= radius*radius
+}
+
+func leg(x, y float64) bool {
+	const dx, dy = 131, 155
+	px, py := x-516, y-519
+	t := math.Min(1, math.Max(0, (px*dx+py*dy)/(dx*dx+dy*dy)))
+	px, py = px-t*dx, py-t*dy
+	return px*px+py*py <= 50*50
+}
+
+func sample(x, y float64) color.RGBA {
+	if !roundedRect(x, y, 48, 48, 976, 976, 216) {
+		return color.RGBA{}
+	}
+	if roundedRect(x, y, 310, 762, 554, 830, 34) {
+		return accent
+	}
+	if roundedRect(x, y, 310, 268, 410, 724, 50) || leg(x, y) ||
+		(bowl(x, y, 360, 553, 148) && !bowl(x, y, 410, 553, 50)) {
+		return paper
+	}
+	// The SVG uses the same vertical gradient across the tile.
+	t := (y - 48) / 928
+	mix := func(a, b uint8) uint8 { return uint8(math.Round(float64(a)*(1-t) + float64(b)*t)) }
+	return color.RGBA{mix(inkTop.R, inkBottom.R), mix(inkTop.G, inkBottom.G), mix(inkTop.B, inkBottom.B), 255}
+}
+
 func render(n int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, n, n))
-	scale := float64(n) / size
-	bars := []struct {
-		x0, y0, x1, y1 float64
-		c              color.RGBA
-	}{
-		// top and bottom lines: full width, dim
-		{210, 340, 814, 404, paper},
-		{210, 620, 814, 684, paper},
-		// the middle line: shorter, exactly centered, accented
-		{322, 480, 702, 544, accent},
-	}
+	scale := float64(size) / float64(n)
 	for py := 0; py < n; py++ {
 		for px := 0; px < n; px++ {
-			var ar, ag, ab, aa float64
-			// supersample the tile and the bars
+			var r, g, b, a int
 			for sy := 0; sy < ss; sy++ {
 				for sx := 0; sx < ss; sx++ {
-					x := (float64(px) + (float64(sx)+0.5)/ss) / scale
-					y := (float64(py) + (float64(sy)+0.5)/ss) / scale
-					var c color.RGBA
-					var covered bool
-					if roundedRect(x, y, 0, 0, size, size, 190) {
-						c, covered = ink, true
-					}
-					for _, b := range bars {
-						if roundedRect(x, y, b.x0, b.y0, b.x1, b.y1, (b.y1-b.y0)/2) {
-							c, covered = b.c, true
-							break
-						}
-					}
-					if covered {
-						ar += float64(c.R)
-						ag += float64(c.G)
-						ab += float64(c.B)
-						aa += 255
-					}
+					x := (float64(px) + (float64(sx)+0.5)/ss) * scale
+					y := (float64(py) + (float64(sy)+0.5)/ss) * scale
+					c := sample(x, y)
+					r, g, b, a = r+int(c.R), g+int(c.G), b+int(c.B), a+int(c.A)
 				}
 			}
-			total := float64(ss * ss)
-			if aa > 0 {
-				img.SetRGBA(px, py, color.RGBA{
-					uint8(ar / (aa / 255)),
-					uint8(ag / (aa / 255)),
-					uint8(ab / (aa / 255)),
-					uint8(aa / total),
-				})
-			}
+			// RGBA is premultiplied: average transparent samples too, so the
+			// corners blend without a bright fringe on dark taskbars.
+			const total = ss * ss
+			img.SetRGBA(px, py, color.RGBA{uint8(r / total), uint8(g / total), uint8(b / total), uint8(a / total)})
 		}
 	}
 	return img
 }
 
-// svg is the same geometry as a vector source (favicon and documentation).
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Rigo">
-  <rect width="1024" height="1024" rx="190" fill="#15181c"/>
-  <rect x="210" y="340" width="604" height="64" rx="32" fill="#e8e4da"/>
-  <rect x="322" y="480" width="380" height="64" rx="32" fill="#4cb1ff"/>
-  <rect x="210" y="620" width="604" height="64" rx="32" fill="#e8e4da"/>
+  <defs>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#224053"/>
+      <stop offset="1" stop-color="#122137"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#tile)"/>
+  <g fill="#fff6e4">
+    <rect x="310" y="268" width="100" height="456" rx="50"/>
+    <path fill-rule="evenodd" d="M360 268H553a148 148 0 0 1 0 296H360ZM410 366H553a50 50 0 0 1 0 100H410Z"/>
+    <path d="m516 519 131 155" fill="none" stroke="#fff6e4" stroke-width="100" stroke-linecap="round"/>
+  </g>
+  <rect x="310" y="762" width="244" height="68" rx="34" fill="#ffc477"/>
 </svg>
 `
 
 func main() {
-	imgDir := filepath.Join("web", "static", "img")
-	if err := os.MkdirAll(imgDir, 0o755); err != nil {
-		fail(err)
+	pngDir := flag.String("png-dir", "", "generate only the PNG sizes in this directory")
+	flag.Parse()
+	dir := *pngDir
+	if dir == "" {
+		dir = "icons"
+		imgDir := filepath.Join("web", "static", "img")
+		must(os.MkdirAll(imgDir, 0o755))
+		must(os.WriteFile(filepath.Join(imgDir, "rigo.svg"), []byte(svg), 0o644))
 	}
-	if err := os.WriteFile(filepath.Join(imgDir, "rigo.svg"), []byte(svg), 0o644); err != nil {
-		fail(err)
-	}
-	// The packaging icon (desktop file, deb/rpm, AppImage, Windows, macOS).
-	sizes := []int{1024, 512, 256, 128, 64, 48, 32, 16}
-	iconsDir := filepath.Join("icons")
-	if err := os.MkdirAll(iconsDir, 0o755); err != nil {
-		fail(err)
-	}
-	for _, n := range sizes {
-		path := filepath.Join(iconsDir, fmt.Sprintf("rigo-%d.png", n))
-		writePNG(path, render(n))
-		if n == 256 {
-			writePNG(filepath.Join("Rigo.AppDir", "rigo.png"), render(n))
-			writePNG(filepath.Join("Rigo.AppDir", ".DirIcon"), render(n))
-			writePNG(filepath.Join(iconsDir, "rigo.png"), render(n))
+	must(os.MkdirAll(dir, 0o755))
+	for _, n := range []int{16, 32, 48, 64, 128, 256, 512, 1024} {
+		img := render(n)
+		writePNG(filepath.Join(dir, fmt.Sprintf("rigo-%d.png", n)), img)
+		if n == 256 && *pngDir == "" {
+			writePNG(filepath.Join("Rigo.AppDir", "rigo.png"), img)
+			writePNG(filepath.Join("Rigo.AppDir", ".DirIcon"), img)
+			writePNG(filepath.Join(dir, "rigo.png"), img)
 		}
 	}
-	fmt.Println("icons written: rigo.svg, icons/rigo-*.png, Rigo.AppDir/rigo.png")
 }
 
 func writePNG(path string, img *image.RGBA) {
 	f, err := os.Create(path)
-	if err != nil {
-		fail(err)
-	}
-	defer f.Close()
-	if err := png.Encode(f, img); err != nil {
-		fail(err)
-	}
+	must(err)
+	must(png.Encode(f, img))
+	must(f.Close())
 }
 
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "icon:", err)
-	os.Exit(1)
+func must(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "icon:", err)
+		os.Exit(1)
+	}
 }

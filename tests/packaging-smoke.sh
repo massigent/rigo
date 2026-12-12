@@ -15,6 +15,7 @@ test "$(od -An -tx1 -N4 "$1/usr/bin/rigo" | tr -d ' \n')" = 7f454c46
 # e_machine in an amd64 little-endian ELF.
 test "$(od -An -tx1 -j18 -N2 "$1/usr/bin/rigo" | tr -d ' \n')" = 3e00
 cmp "$1/rigo.desktop" "$1/usr/share/applications/rigo.desktop"
+grep -qx 'StartupNotify=false' "$1/rigo.desktop"
 cmp "$1/rigo.png" "$1/.DirIcon"
 cmp "$1/rigo.png" "$1/usr/share/icons/hicolor/256x256/apps/rigo.png"
 printf '%s\n' 'mock artifact' > "$2"

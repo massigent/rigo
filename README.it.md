@@ -57,13 +57,13 @@ documenti non lasciano mai la macchina: local-first per architettura, non per pr
 ## Scarica
 
 I pacchetti precompilati per **Linux, Windows e macOS** sono nella
-[pagina dei rilasci](https://github.com/massigent/rigo/releases/latest) (attualmente v1.2.0), con
+[pagina del rilascio v1.2.1](https://github.com/massigent/rigo/releases/tag/v1.2.1), con
 `SHA256SUMS` per la verifica:
 
 | Sistema | Pacchetto | Installazione |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.0-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.0-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.1-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.1-1.x86_64.rpm` |
 | Qualsiasi Linux | `Rigo-x86_64.AppImage` | `chmod +x` e via (nessuna installazione; `APPIMAGE_EXTRACT_AND_RUN=1` senza FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Esegui l'installatore dal tuo account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Estrai, sposta `Rigo.app` in Applicazioni |
@@ -102,7 +102,7 @@ primo avvio.
 ### Uso locale e sicurezza dei dati
 - **Un eseguibile** — un binario Go serve l'interfaccia nel tuo browser; non serve installare
   altro, e funziona completamente offline.
-- **Avvio desktop** — apre una finestra autonoma del browser quando lo supporta.
+- **Avvio desktop** — se è installato un browser compatibile, Rigo apre una finestra separata con un profilo locale dedicato e la sincronizzazione disattivata, senza usare la sessione di navigazione quotidiana. In mancanza di un motore compatibile, si apre nel browser predefinito. `--app=false` usa direttamente il browser predefinito; `--no-browser` avvia solo il server locale.
 - **I salvataggi sono atomici** e preservano i permessi dei file: l'editor non lascia mai un
   file scritto a metà.
 - **Watchdog delle modifiche esterne** — un buffer pulito si ricarica dal disco, uno modificato
@@ -174,6 +174,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 
 | Versione | Focus |
 | :--- | :--- |
+| [1.2.1](docs/releases/v1.2.1.md) | **Un desktop più rapido e discreto**: salvataggi più affidabili tra le schede, meno lavoro all’avvio, profilo browser dedicato senza sincronizzazione e nuovo logo. |
 | [1.2.0](docs/releases/v1.2.0.md) | **Schede documenti ed esportazione PDF diretta**: ogni file si apre nella propria scheda con il proprio stato, e il buffer a schermo diventa un vero PDF multi-pagina in un clic — senza strumenti esterni. |
 | [1.1.1](docs/releases/v1.1.1.md) | **Gli aggiornamenti conservano le preferenze**: il profilo del browser — tema, font, vista, typewriter, focus, suono — viene portato dal vecchio nome invece di essere ricreato. |
 | [1.1.0](docs/releases/v1.1.0.md) | **Il cambio nome in Rigo**: rilascio MIT, font IBM Plex (SIL OFL), logo originale generato, nomi dei temi neutrali — le preferenze migrano automaticamente. |

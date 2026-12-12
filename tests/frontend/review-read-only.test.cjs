@@ -4,13 +4,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createApp, deferRoute, jsonResponse } = require("./harness.cjs");
 
-test("REVIEW 004: a protected destination refusal ends the saving status of a normal dirty document", async (t) => {
+test("REVIEW 004: a protected destination refusal leaves the original dirty and cancels autosave", async (t) => {
   const app = await createApp({
     files: { "/docs/b.md": { content: "protected target", mod_time: 2000, read_only: true } },
   });
   t.after(() => app.close());
   app.append(" draft");
-  assert.match(app.status(), /salvataggio/i);
+  assert.equal(app.status(), "○ Modificato");
   app.click("docTitleBtn");
   await app.flush();
   app.document.getElementById("fsFileNameInput").value = "b.md";

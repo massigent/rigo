@@ -11,6 +11,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createApp,
+  conflictBody,
   deferRoute,
   jsonResponse,
   revOf,
@@ -83,6 +84,59 @@ test("the dirty dot appears on the edited tab and disappears once saved", async 
 
   await app.advance(600); // autosave
   assert.equal(dots(), 0, "the dot is cleared by the confirmed save");
+});
+
+test("typing and saving reuse the tab nodes", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  await openAsTab(app, "/docs/b.md");
+  const buttons = () => [...app.document.querySelectorAll(".doc-tab")];
+  const [first, second] = buttons();
+
+  app.append(" first");
+  const dot = second.querySelector(".doc-tab-dirty");
+  assert.ok(dot);
+  app.append(" second");
+  assert.equal(second.querySelector(".doc-tab-dirty"), dot);
+  await app.advance(600);
+
+  assert.equal(buttons()[0], first);
+  assert.equal(buttons()[1], second);
+  assert.equal(second.querySelector(".doc-tab-dirty"), null);
+});
+
+test("selecting the current tab cancels a still-loading open", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const files = deferRoute(app, "GET /api/file");
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  await clickTab(app, 0);
+
+  files.at(0).resolve(jsonResponse({ path: "/docs/b.md", content: "beta", revision: revOf("beta") }));
+  await app.flush();
+
+  assert.deepEqual(tabLabels(app), ["a.md"]);
+  assert.equal(app.value(), "alpha");
+});
+
+test("closing two tabs around a pending write keeps the right neighbour", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  await openAsTab(app, "/docs/b.md");
+  await openAsTab(app, "/docs/c.md");
+  const saves = deferRoute(app, "POST /api/save");
+  app.append("!");
+  await app.advance(600);
+  const closeButtons = app.document.querySelectorAll(".doc-tab-close");
+  closeButtons[2].click(); // Waits for C's write.
+  closeButtons[0].click(); // Closes A and moves C's index.
+  saves.at(0).resolve(jsonResponse({ success: true, path: "/docs/c.md", revision: revOf("gamma!") }));
+  await app.flush();
+
+  assert.deepEqual(tabLabels(app), ["b.md"]);
+  assert.equal(app.value(), "beta");
+  assert.equal(app.confirmMessages.length, 0, "C was saved before closing");
 });
 
 test("a file already open in another tab is raised, not re-read", async (t) => {
@@ -222,8 +276,7 @@ test("switching tabs waits for the in-flight save so its baseline lands in the l
     revision: revOf("alpha while-switching"),
     read_only: false,
   }));
-  await app.advance(0); // the switch handshake yields one macrotask
-  await app.flush();
+  await app.flush(); // No timer tick needed once the write settles.
   assert.equal(app.pathLabel(), "/docs/b.md");
 
   // Back on A: clean, with the *confirmed* revision as the next baseline.
@@ -235,6 +288,166 @@ test("switching tabs waits for the in-flight save so its baseline lands in the l
   assert.equal(app.lastSave().body.path, "/docs/a.md");
   assert.equal(app.lastSave().body.expected_revision, revOf("alpha while-switching"),
     "the in-flight save confirmed in the tab it belonged to");
+});
+
+test("opening another file during a save preserves the receipt for the original tab", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const saves = deferRoute(app, "POST /api/save");
+  app.append("!");
+  await app.advance(600);
+  await openAsTab(app, "/docs/b.md"); // must not wait on A
+  assert.equal(app.value(), "beta");
+  assert.equal(app.beforeUnloadBlocked(), true);
+
+  saves.at(0).resolve(jsonResponse({ success: true, path: "/docs/a.md", revision: revOf("alpha!") }));
+  await app.flush();
+  assert.equal(app.status(), "● Salvato", "A's answer does not touch B's status");
+  assert.equal(app.beforeUnloadBlocked(), false, "the saved background version is no longer at risk");
+  await clickTab(app, 0);
+  assert.equal(app.value(), "alpha!");
+  assert.equal(app.status(), "● Salvato");
+  assert.equal(saves.count, 1, "returning should not re-save the already confirmed text");
+  app.append("?");
+  await app.advance(600);
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha!"));
+});
+
+test("New stays immediate; a switch back waits for the save and flushes only newer edits", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const saves = deferRoute(app, "POST /api/save");
+  app.append("!");
+  await app.advance(600);
+  app.append("?");
+  app.click("actionNew");
+  assert.equal(app.value(), "");
+  await clickTab(app, 0);
+  assert.equal(app.pathLabel(), "Senza titolo", "the target tab's write is still in flight");
+  assert.equal(saves.count, 1);
+
+  saves.at(0).resolve(jsonResponse({ success: true, path: "/docs/a.md", revision: revOf("alpha!") }));
+  await app.flush();
+  assert.equal(app.value(), "alpha!?");
+  assert.equal(saves.count, 2, "newer edits are sent once, with the confirmed baseline");
+  assert.equal(app.lastSave().body.content, "alpha!?");
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha!"));
+  assert.equal(app.beforeUnloadBlocked(), true, "newer edits are not marked saved early");
+  saves.at(1).resolve(jsonResponse({ success: true, path: "/docs/a.md", revision: revOf("alpha!?") }));
+  await app.flush();
+  assert.equal(app.beforeUnloadBlocked(), false);
+});
+
+test("a newer tab action can cancel an activation waiting for a detached save", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const saves = deferRoute(app, "POST /api/save");
+  app.append("!");
+  await app.advance(600);
+  await openAsTab(app, "/docs/b.md");
+  await clickTab(app, 0); // waiting for A
+  await openAsTab(app, "/docs/c.md");
+  saves.at(0).resolve(jsonResponse({ success: true, path: "/docs/a.md", revision: revOf("alpha!") }));
+  await app.flush();
+  assert.equal(app.value(), "gamma", "the older activation does not steal the screen");
+  await clickTab(app, 0);
+  assert.equal(app.value(), "alpha!");
+  assert.equal(app.status(), "● Salvato");
+  assert.equal(saves.count, 1);
+});
+
+test("a detached save conflict leaves the original draft dirty without a prompt or retry", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const saves = deferRoute(app, "POST /api/save");
+  app.append(" draft");
+  app.ctrlS();
+  await app.flush();
+  await openAsTab(app, "/docs/b.md");
+  saves.at(0).resolve(jsonResponse(conflictBody("revision_mismatch", revOf("external")), 409));
+  await app.flush();
+  assert.equal(app.confirmMessages.length, 0, "the original explicit save no longer owns the screen");
+  await clickTab(app, 0);
+  await app.advance(700);
+  assert.equal(app.value(), "alpha draft");
+  assert.match(app.status(), /non confermato/);
+  assert.equal(app.beforeUnloadBlocked(), true);
+  assert.equal(saves.count, 1);
+  app.ctrlS();
+  await app.flush();
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha"));
+  assert.equal(app.lastSave().body.force, false);
+});
+
+test("a confirmed detached save does not authorize overwriting a genuine external edit", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const handleSave = app.routes["POST /api/save"];
+  const saves = deferRoute(app, "POST /api/save");
+  app.append("!");
+  await app.advance(600);
+  app.append(" draft");
+  await openAsTab(app, "/docs/b.md");
+  saves.at(0).resolve(jsonResponse({ success: true, revision: revOf("alpha!") }));
+  await app.flush();
+  app.files["/docs/a.md"].content = "external";
+  app.routes["POST /api/save"] = handleSave;
+
+  await clickTab(app, 0);
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha!"));
+  assert.equal(app.lastSave().body.force, false);
+  assert.equal(app.files["/docs/a.md"].content, "external");
+  assert.equal(app.value(), "alpha! draft");
+  assert.match(app.status(), /Modificato su disco/);
+  assert.equal(app.beforeUnloadBlocked(), true);
+  assert.equal(app.confirmMessages.length, 0);
+});
+
+test("closing onto a tab with a detached save consumes the receipt before adopting it", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const saves = deferRoute(app, "POST /api/save");
+  app.append(" saved");
+  await app.advance(600);
+  await openAsTab(app, "/docs/b.md");
+  app.document.querySelector(".doc-tab.active .doc-tab-close").click();
+  await app.flush();
+  assert.equal(app.value(), "beta");
+  saves.at(0).resolve(jsonResponse({ success: true, revision: revOf("alpha saved") }));
+  await app.flush();
+  assert.deepEqual(tabLabels(app), ["a.md"]);
+  assert.equal(app.status(), "● Salvato");
+  assert.equal(saves.count, 1);
+});
+
+test("returning to a tab after a detached rename uses the destination, never the old source", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const renames = deferRoute(app, "POST /api/rename");
+  app.append("!");
+  app.click("docTitleBtn");
+  await app.flush();
+  app.document.getElementById("fsFileNameInput").value = "renamed.md";
+  app.click("btnFsConfirm");
+  await app.flush();
+  assert.equal(renames.count, 1);
+  app.append(" more");
+  const saves = deferRoute(app, "POST /api/save");
+  await openAsTab(app, "/docs/b.md");
+  renames.at(0).resolve(jsonResponse({ success: true, path: "/docs/renamed.md", revision: revOf("alpha!") }));
+  await app.flush();
+  assert.equal(app.pathLabel(), "/docs/b.md");
+
+  const readsBefore = app.callsTo("GET", "/api/file").length;
+  app.emitSse("/docs/renamed.md"); // raise the renamed tab instead of reading a duplicate
+  await app.flush();
+  assert.deepEqual(tabLabels(app), ["renamed.md", "b.md"]);
+  assert.equal(app.callsTo("GET", "/api/file").length, readsBefore);
+  assert.equal(app.value(), "alpha! more");
+  assert.equal(saves.count, 1);
+  assert.equal(app.lastSave().body.path, "/docs/renamed.md");
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha!"));
+  assert.equal(app.files["/docs/a.md"], undefined);
 });
 
 test("a new document gets its own untitled tab", async (t) => {

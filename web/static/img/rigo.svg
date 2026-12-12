@@ -1,6 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Rigo">
-  <rect width="1024" height="1024" rx="190" fill="#15181c"/>
-  <rect x="210" y="340" width="604" height="64" rx="32" fill="#e8e4da"/>
-  <rect x="322" y="480" width="380" height="64" rx="32" fill="#4cb1ff"/>
-  <rect x="210" y="620" width="604" height="64" rx="32" fill="#e8e4da"/>
+  <defs>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#224053"/>
+      <stop offset="1" stop-color="#122137"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#tile)"/>
+  <g fill="#fff6e4">
+    <rect x="310" y="268" width="100" height="456" rx="50"/>
+    <path fill-rule="evenodd" d="M360 268H553a148 148 0 0 1 0 296H360ZM410 366H553a50 50 0 0 1 0 100H410Z"/>
+    <path d="m516 519 131 155" fill="none" stroke="#fff6e4" stroke-width="100" stroke-linecap="round"/>
+  </g>
+  <rect x="310" y="762" width="244" height="68" rx="34" fill="#ffc477"/>
 </svg>

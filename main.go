@@ -34,19 +34,20 @@ import (
 var embeddedWebFS embed.FS
 
 var (
-	version      = "1.2.0"
-	activeFileMu sync.RWMutex
-	activePath   string
-	activeDir    string
-	appToken     string
-	recentsPath  string
-	recentsMu    sync.Mutex
-	recentsList  []string
-	controlToken string
-	events       = newEventHub()
-	primaryPort  int
-	appMode      = true
-	noBrowser    = false
+	version          = "1.2.1"
+	activeFileMu     sync.RWMutex
+	activePath       string
+	activeDir        string
+	appToken         string
+	recentsPath      string
+	recentsMu        sync.Mutex
+	recentsList      []string
+	recentsPersisted bool
+	controlToken     string
+	events           = newEventHub()
+	primaryPort      int
+	appMode          = true
+	noBrowser        = false
 
 	idleShutdownTimer *time.Timer
 	idleShutdownMu    sync.Mutex
@@ -513,6 +514,7 @@ func initRecents() {
 		var list []string
 		if json.Unmarshal(data, &list) == nil {
 			recentsList = list
+			recentsPersisted = true
 		}
 	}
 }
@@ -529,6 +531,11 @@ func addRecent(p string) {
 	recentsMu.Lock()
 	defer recentsMu.Unlock()
 
+	// Autosaving the most recent file doesn't reorder the list. Avoid rescanning
+	// the other paths and doing a second fsync for every such document write.
+	if recentsPersisted && len(recentsList) > 0 && recentsList[0] == abs {
+		return
+	}
 	var updated []string
 	updated = append(updated, abs)
 	for _, item := range recentsList {
@@ -544,7 +551,7 @@ func addRecent(p string) {
 	if err == nil {
 		// Same durability as a document save: a crash in the middle of the write
 		// must not leave a truncated recents.json behind.
-		_ = atomicWrite(recentsPath, data)
+		recentsPersisted = atomicWrite(recentsPath, data) == nil
 	}
 }
 
@@ -1264,6 +1271,37 @@ func detectDefaultLinuxBrowser() string {
 	return ""
 }
 
+func desktopBrowserArgs(goos, browser, profileDir, targetURL string) []string {
+	// App mode alone does not isolate the user's browser session. Always set
+	// a Rigo-owned profile, including on Windows and macOS.
+	args := []string{
+		"--user-data-dir=" + profileDir,
+		"--app=" + targetURL,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-mode",
+		"--disable-sync",
+	}
+	// Brave implements its own sync feature in addition to Chromium's. Only
+	// turn it off in the dedicated editor process, never in the user's browser.
+	if strings.Contains(strings.ToLower(filepath.Base(browser)), "brave") {
+		args = append(args, "--disable-features=BraveSync")
+	}
+	if goos == "linux" {
+		args = append(args, "--class=Rigo", "--name=Rigo")
+	}
+	return args
+}
+
+func startBrowser(cmd *exec.Cmd) bool {
+	sanitizeLinuxEnv(cmd)
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	go func() { _ = cmd.Wait() }()
+	return true
+}
+
 func openDesktopWindow(targetURL string, forceApp bool) {
 	// No artificial delay here: both call sites start this goroutine only after
 	// net.Listen has bound the loopback port, so the browser can connect
@@ -1288,6 +1326,9 @@ func openDesktopWindow(targetURL string, forceApp bool) {
 			os.Getenv("PROGRAMFILES(X86)") + `\Google\Chrome\Application\chrome.exe`,
 			os.Getenv("LOCALAPPDATA") + `\Google\Chrome\Application\chrome.exe`,
 			os.Getenv("PROGRAMFILES(X86)") + `\Microsoft\Edge\Application\msedge.exe`,
+			os.Getenv("PROGRAMFILES") + `\BraveSoftware\Brave-Browser\Application\brave.exe`,
+			os.Getenv("PROGRAMFILES(X86)") + `\BraveSoftware\Brave-Browser\Application\brave.exe`,
+			os.Getenv("LOCALAPPDATA") + `\BraveSoftware\Brave-Browser\Application\brave.exe`,
 		}
 	default: // Linux / Unix
 		allLinux := []string{
@@ -1322,47 +1363,24 @@ func openDesktopWindow(targetURL string, forceApp bool) {
 	}
 
 	profileDir := filepath.Join(getHomeDir(), ".rigo", "browser-profile")
-	_ = os.MkdirAll(profileDir, 0o700)
-
-	appLaunched := false
 	for _, b := range browsers {
 		binPath, err := exec.LookPath(b)
-		if err == nil && binPath != "" {
-			var args []string
-			if runtime.GOOS == "linux" {
-				args = []string{
-					"--user-data-dir=" + profileDir,
-					"--app=" + targetURL,
-					"--class=Rigo",
-					"--name=Rigo",
-					"--no-first-run",
-					"--no-default-browser-check",
-				}
-			} else {
-				args = []string{"--app=" + targetURL, "--new-window"}
-			}
-			cmd := exec.Command(binPath, args...)
-			sanitizeLinuxEnv(cmd)
-			if err := cmd.Start(); err == nil {
-				appLaunched = true
-				break
+		if err == nil && os.MkdirAll(profileDir, 0o700) == nil {
+			args := desktopBrowserArgs(runtime.GOOS, b, profileDir, targetURL)
+			if startBrowser(exec.Command(binPath, args...)) {
+				return
 			}
 		}
 	}
-
-	if !appLaunched {
-		openDefaultBrowser(targetURL)
-	}
+	openDefaultBrowser(targetURL)
 }
 
 func openDefaultBrowser(u string) {
 	switch runtime.GOOS {
 	case "darwin":
-		cmd := exec.Command("open", u)
-		_ = cmd.Start()
+		startBrowser(exec.Command("open", u))
 	case "windows":
-		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-		_ = cmd.Start()
+		startBrowser(exec.Command("rundll32", "url.dll,FileProtocolHandler", u))
 	default:
 		for _, tool := range []string{"xdg-open", "gio", "gnome-open", "kde-open", "sensible-browser", "firefox", "x-www-browser"} {
 			if bin, err := exec.LookPath(tool); err == nil && bin != "" {
@@ -1372,8 +1390,7 @@ func openDefaultBrowser(u string) {
 				} else {
 					cmd = exec.Command(bin, u)
 				}
-				sanitizeLinuxEnv(cmd)
-				if err := cmd.Start(); err == nil {
+				if startBrowser(cmd) {
 					return
 				}
 			}
@@ -2414,9 +2431,6 @@ func setupMux() *http.ServeMux {
 }
 
 func main() {
-	initSecurityToken()
-	initRecents()
-
 	portFlag := flag.Int("port", 0, "Port to listen on (0 for automatic)")
 	noBrowserFlag := flag.Bool("no-browser", false, "Do not launch app window or browser")
 	appFlag := flag.Bool("app", true, "Try to launch in application standalone window")
@@ -2436,6 +2450,8 @@ func main() {
 		fmt.Println("Rigo e' gia' in esecuzione — file inoltrato all'istanza esistente.")
 		return
 	}
+	initSecurityToken()
+	initRecents()
 	if len(args) > 0 {
 		target := args[0]
 		if abs, err := cleanAbs(target); err == nil {

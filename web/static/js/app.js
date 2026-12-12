@@ -57,6 +57,7 @@
 
   // Document tabs strip
   const docTabsBar = document.getElementById("docTabs");
+  const tabButtons = new Map();
 
   // Modals
   const statsModal = document.getElementById("statsModal");
@@ -127,8 +128,8 @@
     docSession: 0,
     bufferRevision: 0,
     savedRevision: 0,
-    saveInFlight: null,        // { session, revision, promise }
-    renameInFlight: null,      // { session, revision, promise }
+    saveInFlight: null,        // write record for the current save, if any
+    renameInFlight: null,      // write record for the current rename/copy, if any
     saveQueued: false,         // one more pass is owed: the newest buffer
     saveQueuedExplicit: false, // that pending pass was requested by the user
     saveQueuedForce: false,    // that pending pass carries a one-shot overwrite consent
@@ -244,13 +245,11 @@
   // One editor, many documents: exactly one is on screen and owns `state` and
   // the buffer. Every other open document lives in `docStore` as a full
   // snapshot (content, revision counters, baseline, read-only, status line).
-  // Activating a tab is a document-session switch in the protocol sense:
-  // beginDocumentSession() invalidates every in-flight operation of the tab
-  // being left, exactly like opening another file used to. The one exception
-  // is a write still on the wire: it is awaited first (see awaitPendingWrites)
-  // so its confirmation lands in the tab it belongs to instead of being
-  // discarded as a stale session, which would leave the baseline behind and
-  // turn the next save into a bogus revision conflict.
+  // Activating a tab starts a new session. Existing-tab switches wait for the
+  // outgoing write. Open/New can leave immediately: keep a reference to any
+  // write already sent and reconcile its confirmation only when that tab is
+  // brought back. Queued writes and late prompts still belong to the old
+  // session and must never follow the user to a different document.
   let docStore = new Map(); // id -> per-document snapshot
   let tabOrder = [];        // tab ids, left to right
   let activeDocId = 0;
@@ -267,6 +266,7 @@
       remoteChanged: false,
       bufferRevision: 0,
       savedRevision: 0,
+      pendingWrite: null,
       statusText: "\u25CF Salvato",
       statusKind: "saved",
       scrollTop: 0,
@@ -290,6 +290,11 @@
     doc.remoteChanged = state.remoteChanged;
     doc.bufferRevision = state.bufferRevision;
     doc.savedRevision = state.savedRevision;
+    // writeChain permits only one unsettled network write at a time. A rename
+    // still waiting behind a save has no attempt and is cancelled on departure.
+    const sent = (write) => write && write.session === state.docSession && write.attempt && !write.settled;
+    doc.pendingWrite = sent(state.renameInFlight) ? state.renameInFlight
+      : (sent(state.saveInFlight) ? state.saveInFlight : null);
     if (saveStatus) {
       doc.statusText = saveStatus.textContent;
       // setSaveStatus builds "save-status " + kind; keep the kind only.
@@ -300,26 +305,59 @@
     doc.selectionEnd = editor.selectionEnd;
   }
 
-  // Bring a stored document back on screen. `state` and the buffer become the
-  // snapshot's; the session bump kills the operations of the tab being left.
+  // A receipt proves which buffer revision was saved at the old baseline. It
+  // cannot apply to a different path or certify edits made after the request.
+  function tabWriteReceipt(doc) {
+    const write = doc.pendingWrite;
+    return write?.confirmation && write.attempt.path === doc.path
+      && write.attempt.baseline === doc.diskRevision
+      && write.revision >= doc.savedRevision && write.revision <= doc.bufferRevision
+      ? write : null;
+  }
+
+  function tabHasUnsavedEdits(doc) {
+    const receipt = tabWriteReceipt(doc);
+    if (receipt && receipt.revision === doc.bufferRevision) return false;
+    return doc.isDirty || doc.bufferRevision !== doc.savedRevision;
+  }
+
+  function pendingTabWrite(id) {
+    const write = docStore.get(id)?.pendingWrite;
+    return write && !write.settled ? write.promise : null;
+  }
+
+  // Bring a stored document back on screen. The caller waits for any pending
+  // receipt first; it is consumed only for the document now being adopted.
   function adoptDoc(id) {
     const doc = docStore.get(id);
     if (!doc) return;
     if (id !== activeDocId) snapshotActiveDoc();
     activeDocId = id;
     beginDocumentSession();
+    const receipt = tabWriteReceipt(doc);
+    const unconfirmed = !!doc.pendingWrite && !receipt;
+    doc.pendingWrite = null;
     window.typewriter.invalidate();
     editor.value = doc.content;
-    state.currentPath = doc.path;
-    state.diskRevision = doc.diskRevision;
+    state.currentPath = receipt ? receipt.confirmation.path : doc.path;
+    const pathChanged = state.currentPath !== doc.path;
+    state.diskRevision = receipt ? receipt.confirmation.revision : doc.diskRevision;
     state.bufferRevision = doc.bufferRevision;
-    state.savedRevision = doc.savedRevision;
-    state.isDirty = doc.isDirty;
-    state.remoteChanged = doc.remoteChanged;
-    applyReadOnly(doc.readOnly, doc.readOnlyReason);
-    window.livePreview.setBaseDir(dirOf(doc.path));
+    state.savedRevision = receipt ? receipt.revision : doc.savedRevision;
+    state.isDirty = receipt ? state.bufferRevision !== state.savedRevision : doc.isDirty;
+    state.remoteChanged = receipt && !state.isDirty ? false : doc.remoteChanged;
+    const policy = receipt && typeof receipt.confirmation.read_only === "boolean" ? receipt.confirmation : null;
+    applyReadOnly(policy ? policy.read_only : doc.readOnly, policy ? policy.read_only_reason : doc.readOnlyReason);
+    window.livePreview.setBaseDir(dirOf(state.currentPath));
     updateDocTitle();
-    setSaveStatus(doc.statusText, doc.statusKind);
+    if (pathChanged) setWorkspaceDir(dirOf(state.currentPath));
+    if (unconfirmed) {
+      if (!updateReadOnlyStatus()) setSaveStatus("⚠️ Salvataggio non confermato", "unsaved");
+    } else if (receipt || doc.statusKind === "saving") {
+      restoreSaveStatus();
+    } else {
+      setSaveStatus(doc.statusText, doc.statusKind);
+    }
     try {
       const max = editor.value.length;
       editor.setSelectionRange(Math.min(doc.selectionStart, max), Math.min(doc.selectionEnd, max));
@@ -328,10 +366,9 @@
     updateAllNow();
     window.typewriter.centerCaret(false);
     renderDocTabs();
-    // A tab that was left dirty is flushed right away: a background buffer
-    // must never stay the only copy of the user's text. A disk conflict
-    // surfaces as a status warning, never an implicit overwrite.
-    if (state.isDirty && state.currentPath && !state.readOnly) {
+    // Flush newer edits using the confirmed baseline, but don't silently
+    // retry a write whose outcome was not confirmed.
+    if (!unconfirmed && state.isDirty && state.currentPath && !state.readOnly) {
       saveFile(true);
     }
   }
@@ -340,31 +377,43 @@
   // loopback server answers in milliseconds; a queued follow-up may start
   // while waiting, so the check repeats until the chain is idle.
   async function awaitPendingWrites() {
-    for (;;) {
-      const save = state.saveInFlight && state.saveInFlight.session === state.docSession ? state.saveInFlight.promise : null;
-      const rename = state.renameInFlight && state.renameInFlight.session === state.docSession ? state.renameInFlight.promise : null;
+    const session = state.docSession;
+    while (session === state.docSession) {
+      const save = state.saveInFlight && state.saveInFlight.session === session ? state.saveInFlight.promise : null;
+      const rename = state.renameInFlight && state.renameInFlight.session === session ? state.renameInFlight.promise : null;
       const pending = save || rename;
       if (!pending) return;
       try { await pending; } catch (_) {}
-      await new Promise((r) => setTimeout(r, 0));
+      // The release handler is registered before this await, and any queued
+      // follow-up is registered before the pending promise settles.
     }
   }
 
   async function activateTab(id) {
+    const seq = ++state.openSeq;
     if (id === activeDocId) return;
-    const guard = activeDocId;
-    await awaitPendingWrites();
-    // Another switch (or this same tab) was activated while a write was on
-    // the wire: that activation already serialised the state; do nothing.
-    if (activeDocId !== guard || id === activeDocId) return;
-    adoptDoc(id);
-    editor.focus();
+    const session = state.docSession;
+    while (seq === state.openSeq && session === state.docSession && docStore.has(id)) {
+      if (writePendingForCurrentSession()) {
+        await awaitPendingWrites();
+        continue;
+      }
+      const pending = pendingTabWrite(id);
+      if (pending) {
+        try { await pending; } catch (_) {}
+        continue;
+      }
+      adoptDoc(id);
+      editor.focus();
+      return;
+    }
   }
 
   function findTabByPath(p) {
     for (const id of tabOrder) {
       const doc = docStore.get(id);
-      if (doc && doc.path && doc.path === p) return id;
+      const path = doc && (tabWriteReceipt(doc)?.confirmation.path || doc.path);
+      if (path && path === p) return id;
     }
     return 0;
   }
@@ -381,14 +430,25 @@
     return id;
   }
 
-  // Cheap redraw of the tab strip (labels, dirty dots, active state). Safe to
-  // call from any state transition: it only rebuilds DOM and attaches handlers.
+  function setTabDirty(tab, dirty) {
+    const dot = tab.querySelector(".doc-tab-dirty");
+    if (dot && !dirty) dot.remove();
+    if (!dot && dirty) {
+      const indicator = document.createElement("span");
+      indicator.className = "doc-tab-dirty";
+      indicator.textContent = "●";
+      tab.insertBefore(indicator, tab.querySelector(".doc-tab-close"));
+    }
+  }
+
   function syncTabStrip() {
-    if (docTabsBar && tabOrder.length) renderDocTabs();
+    const tab = tabButtons.get(activeDocId);
+    if (tab) setTabDirty(tab, state.isDirty || state.bufferRevision !== state.savedRevision);
   }
 
   function renderDocTabs() {
     if (!docTabsBar) return;
+    tabButtons.clear();
     docTabsBar.innerHTML = "";
     tabOrder.forEach((id) => {
       const doc = docStore.get(id);
@@ -398,7 +458,7 @@
       const isActive = id === activeDocId;
       const path = isActive ? state.currentPath : doc.path;
       const dirty = isActive ? (state.isDirty || state.bufferRevision !== state.savedRevision)
-        : (doc.isDirty || doc.bufferRevision !== doc.savedRevision);
+        : tabHasUnsavedEdits(doc);
       const tab = document.createElement("button");
       tab.type = "button";
       tab.className = "doc-tab" + (isActive ? " active" : "");
@@ -407,12 +467,7 @@
       label.className = "doc-tab-label";
       label.textContent = baseName(path) || "Senza titolo.md";
       tab.appendChild(label);
-      if (dirty) {
-        const dot = document.createElement("span");
-        dot.className = "doc-tab-dirty";
-        dot.textContent = "\u25CF";
-        tab.appendChild(dot);
-      }
+      setTabDirty(tab, dirty);
       const close = document.createElement("span");
       close.className = "doc-tab-close";
       close.textContent = "\u2715";
@@ -423,6 +478,7 @@
       });
       tab.appendChild(close);
       tab.addEventListener("click", () => activateTab(id));
+      tabButtons.set(id, tab);
       docTabsBar.appendChild(tab);
     });
   }
@@ -430,25 +486,27 @@
   async function closeTab(id) {
     const doc = docStore.get(id);
     if (!doc) return;
-    // The on-screen buffer can differ from the snapshot only for the active
-    // tab: refresh it before deciding anything.
-    if (id === activeDocId) snapshotActiveDoc();
-    if (doc.isDirty || doc.bufferRevision !== doc.savedRevision) {
-      const name = baseName(doc.path) || "Senza titolo";
-      if (!confirm(`"${name}" ha modifiche non salvate. Chiudere la scheda e perdere le modifiche?`)) return;
+    while (docStore.has(id)) {
+      let pending = pendingTabWrite(id);
+      if (id === activeDocId) {
+        if (writePendingForCurrentSession()) {
+          await awaitPendingWrites();
+          continue;
+        }
+        const index = tabOrder.indexOf(id);
+        const next = tabOrder[index > 0 ? index - 1 : 1];
+        pending = pendingTabWrite(next);
+      }
+      if (!pending) break;
+      try { await pending; } catch (_) {}
     }
+    // The index and unsaved edits may have changed while we waited.
     const idx = tabOrder.indexOf(id);
     if (idx < 0) return;
-    if (id === activeDocId) {
-      await awaitPendingWrites();
-      // The user switched tabs while the write was landing: this tab is no
-      // longer on screen, close it as a background tab.
-      if (id !== activeDocId) {
-        docStore.delete(id);
-        tabOrder.splice(idx, 1);
-        renderDocTabs();
-        return;
-      }
+    if (id === activeDocId) snapshotActiveDoc();
+    if (tabHasUnsavedEdits(doc)) {
+      const name = baseName(doc.path) || "Senza titolo";
+      if (!confirm(`"${name}" ha modifiche non salvate. Chiudere la scheda e perdere le modifiche?`)) return;
     }
     docStore.delete(id);
     tabOrder.splice(idx, 1);
@@ -473,8 +531,9 @@
       const neighbour = tabOrder[Math.max(0, idx - 1)];
       adoptDoc(neighbour);
       editor.focus();
+    } else {
+      renderDocTabs();
     }
-    renderDocTabs();
   }
 
   // ------------------------------------------------------------- Read-only mode
@@ -641,7 +700,7 @@
         if (current) {
           updateDocTitle();
           if (data.active_dir) {
-            loadWorkspace(data.active_dir);
+            setWorkspaceDir(data.active_dir);
           }
         }
       } else {
@@ -676,19 +735,20 @@
 
     applyTheme(state.theme);
     applyFont(state.font);
-    applyViewMode(state.viewMode);
     window.focusDim.applyMode();
     window.livePreview.setBaseDir(state.currentPath ? dirOf(state.currentPath) : "");
+    applyViewMode(state.viewMode);
     window.livePreview.onLocalLink = (p) => openFile(p);
 
     syncToggleUI();
     subscribeEvents();
-    updateAll();
+    if (!sideDrawer.classList.contains("collapsed") && panelFiles.classList.contains("active")) loadWorkspace();
+    updateDeferredMetadata();
     // The initial baseline came with /api/init (content + revision of the same
     // snapshot), so there is no follow-up stat that could pair an old buffer with
     // a newer disk revision.
     // The document adopted by the boot handshake becomes the first tab.
-    registerActiveDoc();
+    if (!activeDocId) registerActiveDoc();
     startExternalWatch();
     window.typewriter.centerCaret(true);
     editor.focus();
@@ -727,7 +787,7 @@
           editor.focus();
           return;
         }
-        if (path && path !== state.currentPath) openFile(path);
+        if (path) openFile(path);
       });
       state.eventSource.onerror = () => {
         // The browser reconnects on its own; nothing to do.
@@ -881,6 +941,8 @@ menu in alto a destra.*
   }
 
   function applyViewMode(mode) {
+    clearTimeout(state.previewTimer);
+    state.previewTimer = null;
     state.viewMode = mode;
     localStorage.setItem("rigo.viewMode", mode);
 
@@ -930,7 +992,6 @@ menu in alto a destra.*
         return;
       }
 
-      setSaveStatus("● Salvataggio...", "saving");
       state.saveTimer = setTimeout(() => {
         state.saveTimer = null;
         saveFile(true);
@@ -1471,13 +1532,16 @@ menu in alto a destra.*
     return editor.value.length > LARGE_DOC_BYTES ? 400 : 150;
   }
 
-  function updateAll() {
-    // Per keystroke: cursor position is allocation-free; the word/sentence
-    // statistics are debounced (they walk the whole document with several
-    // regexes and nobody reads them while typing).
+  function updateDeferredMetadata() {
+    // Keep document-wide statistics and the outline off the initial paint and
+    // keystroke paths. Boot already rendered any visible preview in applyViewMode.
     updateCursorPosition();
     window.outline.update(outlineDelayMs());
     scheduleStats();
+  }
+
+  function updateAll() {
+    updateDeferredMetadata();
     // Debounce preview: parsing the whole document on every keystroke lagged.
     clearTimeout(state.previewTimer);
     if (state.viewMode === "live" || state.viewMode === "split") {
@@ -1489,6 +1553,10 @@ menu in alto a destra.*
   }
 
   function updateAllNow() {
+    clearTimeout(state.statsTimer);
+    state.statsTimer = null;
+    clearTimeout(state.previewTimer);
+    state.previewTimer = null;
     updateWordCountAndStats();
     updateCursorPosition();
     window.outline.update();
@@ -1652,7 +1720,11 @@ menu in alto a destra.*
     const doc = docStore.get(activeDocId);
     if (doc && doc.path !== state.currentPath) {
       doc.path = state.currentPath;
-      if (docTabsBar) renderDocTabs();
+      const tab = tabButtons.get(activeDocId);
+      if (tab) {
+        tab.title = state.currentPath || "Senza titolo";
+        tab.querySelector(".doc-tab-label").textContent = name;
+      }
     }
   }
 
@@ -1759,17 +1831,23 @@ menu in alto a destra.*
     // this point are outdated even if revisions and mtime have not moved yet.
     state.writeEpoch += 1;
 
-    const record = { session: ctx.session, revision: ctx.revision, promise: null };
-    record.promise = enqueueWrite(() => performSave(ctx, explicit, forceOverwrite));
+    const record = newWriteRecord(ctx);
+    record.promise = enqueueWrite(() => performSave(ctx, record, explicit, forceOverwrite));
     state.saveInFlight = record;
     const release = () => {
+      record.settled = true;
       if (state.saveInFlight === record) state.saveInFlight = null;
     };
     record.promise.then(release, release);
     return record.promise;
   }
 
-  async function performSave(ctx, explicit, forceOverwrite) {
+  function newWriteRecord(ctx) {
+    return { session: ctx.session, revision: ctx.revision, promise: null,
+      attempt: null, confirmation: null, settled: false };
+  }
+
+  async function performSave(ctx, record, explicit, forceOverwrite) {
     // The task is being taken from the write queue: its document may have been
     // left while it was waiting. Do not touch the server for it.
     if (!sameDocument(ctx)) return;
@@ -1784,6 +1862,7 @@ menu in alto a destra.*
 
     let outcome = "error";
     try {
+      record.attempt = { path: ctx.path, baseline: expectedRevision };
       const res = await fetch("/api/save", {
         method: "POST",
         headers: apiHeaders(),
@@ -1800,10 +1879,14 @@ menu in alto a destra.*
 
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        // Parsing a body is an await: the document may have been left while it
-        // was decoding. Never clean, adopt or status another session.
+        const confirmed = isWriteSuccess(data);
+        if (confirmed && (!data.path || data.path === ctx.path)) {
+          record.confirmation = { ...data, path: ctx.path };
+        }
+        // The receipt belongs only to this request. It may be consumed by its
+        // tab on return, but the late response cannot change the live state.
         if (!sameDocument(ctx)) return;
-        if (!isWriteSuccess(data)) {
+        if (!confirmed) {
           // HTTP 200 is not a protocol confirmation: keep the buffer dirty, do
           // not adopt path/revision and do not start a follow-up. The server may
           // already have written; there is no rollback and no blind retry.
@@ -1824,12 +1907,10 @@ menu in alto a destra.*
             }
             // The server resolves the path; adopt it only while this session is
             // still the current one and no rename has taken ownership.
-            if (data.path && state.currentPath === ctx.path
+            if (data.path && data.path !== ctx.path && state.currentPath === ctx.path
                 && !(state.renameInFlight && state.renameInFlight.session === ctx.session)) {
               state.currentPath = data.path;
-              const activeDoc = docStore.get(activeDocId);
-              if (activeDoc) activeDoc.path = data.path;
-              if (docTabsBar) renderDocTabs();
+              updateDocTitle();
               window.livePreview.setBaseDir(dirOf(data.path));
             }
           }
@@ -2056,8 +2137,7 @@ menu in alto a destra.*
     // is needed and nothing can be lost.
     const existing = findTabByPath(filePath);
     if (existing) {
-      activateTab(existing);
-      return;
+      return activateTab(existing);
     }
     return openFileNow(filePath);
   }
@@ -2082,11 +2162,10 @@ menu in alto a destra.*
       return;
     }
 
-    // The newest open request wins: a slower, older one is dropped.
-    if (seq !== state.openSeq) return;
-    // Another document was adopted meanwhile (new, another open, rename):
-    // this response no longer describes what the user is editing.
-    if (!sameDocument(start)) return;
+    // The newest open request wins; it must still belong to this session.
+    if (seq !== state.openSeq || !sameDocument(start)) return;
+    const existing = findTabByPath(data.path || filePath);
+    if (existing) return activateTab(existing);
 
     // The file opens in its own tab. Whatever was typed while it was loading
     // (or before) stays in the previous tab's snapshot: nothing is discarded,
@@ -2117,8 +2196,7 @@ menu in alto a destra.*
   }
 
   function newDocument() {
-    // A new document opens in its own tab: the current buffer is snapshotted
-    // into its tab, so there is nothing to confirm and nothing to lose.
+    // Save the current buffer in its tab so there is nothing to discard.
     state.openSeq += 1;
     const id = nextDocId++;
     docStore.set(id, newDocEntry());
@@ -2492,7 +2570,7 @@ menu in alto a destra.*
   function startRename(targetPath, displayName, opts) {
     const copy = !!(opts && opts.copy);
     const ctx = captureContext();
-    const record = { session: ctx.session, revision: ctx.revision, promise: null };
+    const record = newWriteRecord(ctx);
     record.promise = enqueueWrite(() => performRename(ctx, record, targetPath, displayName, copy));
     state.renameInFlight = record;
     // A rename is a document write: invalidate watchdog answers in flight.
@@ -2504,6 +2582,7 @@ menu in alto a destra.*
     state.saveQueuedExplicit = false;
     state.saveQueuedForce = false;
     const release = () => {
+      record.settled = true;
       if (state.renameInFlight === record) state.renameInFlight = null;
     };
     record.promise.then(release, release);
@@ -2538,6 +2617,7 @@ menu in alto a destra.*
     let res;
     let data = null;
     try {
+      record.attempt = { path: ctx.path, baseline: state.diskRevision };
       res = await postRenameBody(payload);
 
       // Structured conflicts: only an existing destination may ask for the
@@ -2661,12 +2741,14 @@ menu in alto a destra.*
       }
 
       data = await res.json().catch(() => null);
+      const confirmed = isWriteSuccess(data);
+      if (confirmed) record.confirmation = { ...data, path: data.path || targetPath };
 
-      // A late answer must not take possession of another document: the user
-      // may have created a new one, opened a file, or started another rename.
+      // Only retain the server receipt for the outgoing tab. Never relabel or
+      // close the modal of the document the user is looking at now.
       if (!sameDocument(ctx)) return;
 
-      if (!isWriteSuccess(data)) {
+      if (!confirmed) {
         // HTTP 200 without a protocol-valid confirmation: keep the buffer dirty
         // and its current path/baseline. The server may already have moved the
         // file; there is no rollback and no blind retry.
@@ -2696,7 +2778,7 @@ menu in alto a destra.*
       // typed during the request keeps the buffer dirty and beforeunload armed.
       closeFsModal();
       editor.focus();
-      loadWorkspace(dirOf(newPath));
+      setWorkspaceDir(dirOf(newPath));
       refreshRecents();
 
       if (persisted !== "stale" && state.isDirty && state.currentPath) {
@@ -2807,7 +2889,8 @@ menu in alto a destra.*
     sideDrawer.classList.toggle("collapsed");
     drawerOverlay.classList.toggle("hidden", sideDrawer.classList.contains("collapsed"));
     if (!sideDrawer.classList.contains("collapsed")) {
-      window.outline.update();
+      if (panelFiles.classList.contains("active")) loadWorkspace();
+      else if (panelOutline.classList.contains("active")) window.outline.update();
     }
   }
 
@@ -2822,6 +2905,7 @@ menu in alto a destra.*
     } else if (tabName === "files") {
       tabFiles?.classList.add("active");
       panelFiles?.classList.add("active");
+      loadWorkspace();
     } else if (tabName === "recents") {
       tabRecents?.classList.add("active");
       panelRecents?.classList.add("active");
@@ -2851,16 +2935,34 @@ menu in alto a destra.*
     });
   }
 
-  async function loadWorkspace(dir) {
+  // The Files panel starts hidden. Don't walk the disk or build its tree
+  // until requested; a response for an older workspace cannot repaint it.
+  let workspace = { dir: "", pending: false, loaded: false };
+
+  function setWorkspaceDir(dir) {
+    workspace = { dir, pending: false, loaded: false };
+    if (!sideDrawer.classList.contains("collapsed") && panelFiles.classList.contains("active")) {
+      loadWorkspace();
+    }
+  }
+
+  async function loadWorkspace() {
+    const request = workspace;
+    if (!state.appToken || request.pending || request.loaded) return;
+    request.pending = true;
     try {
-      const res = await apiGet(`/api/workspace?path=${encodeURIComponent(dir)}`);
+      const res = await apiGet(`/api/workspace?path=${encodeURIComponent(request.dir)}`);
       if (res.ok) {
         const data = await res.json();
+        if (request !== workspace) return;
         document.getElementById("workspaceRoot").textContent = String(data.root || "Workspace").split(/[\\/]+/).filter(Boolean).pop() || "Workspace";
         renderFileTree(data.tree, fileTree);
+        request.loaded = true;
       }
     } catch (e) {
       console.warn("Workspace error:", e);
+    } finally {
+      request.pending = false;
     }
   }
 
@@ -3062,9 +3164,14 @@ ${rendered}
   // untitled documents included) into a real multi-page PDF and answers with
   // a download, so no printer dialog is involved.
   async function exportPdf() {
+    const action = document.getElementById("actionExportPdf");
+    if (action.disabled) return;
     const base = (baseName(state.currentPath) || "Documento.md")
       .replace(/\.(md|markdown)$/i, "") || "documento";
-    setSaveStatus("● Esportazione PDF...", "saving");
+    // Export is not a save. Keep its progress out of per-document status.
+    const label = action.textContent;
+    action.textContent = "Esportazione PDF…";
+    action.disabled = true;
     try {
       const res = await fetch("/api/export/pdf", {
         method: "POST",
@@ -3084,7 +3191,8 @@ ${rendered}
     } catch (e) {
       alert("Esportazione PDF non riuscita: " + e);
     } finally {
-      restoreSaveStatus();
+      action.textContent = label;
+      action.disabled = false;
     }
   }
 
@@ -3146,7 +3254,7 @@ ${rendered}
     window.addEventListener("beforeunload", (e) => {
       snapshotActiveDoc();
       for (const doc of docStore.values()) {
-        if (doc.isDirty || doc.bufferRevision !== doc.savedRevision) {
+        if (tabHasUnsavedEdits(doc)) {
           e.preventDefault();
           e.returnValue = "";
           return "";

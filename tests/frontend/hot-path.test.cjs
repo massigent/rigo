@@ -13,7 +13,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createApp } = require("./harness.cjs");
+const { createApp, deferRoute, jsonResponse } = require("./harness.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -118,4 +118,45 @@ test("focus dimming updates incrementally and keeps the spans persistent", async
   assert.match(b2.className, /focus-dimmed-paragraph/);
   assert.match(a2.className, /focus-dimmed-paragraph/);
   assert.equal(c2.textContent, typed); // the whole paragraph is current
+});
+
+test("the workspace tree is requested once, only after opening Files", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const workspace = deferRoute(app, "GET /api/workspace");
+  assert.equal(app.callsTo("GET", "/api/workspace").length, 0, "no directory scan on startup");
+  app.click("btnToggleDrawer");
+  assert.equal(workspace.count, 0, "opening the outline doesn't need the tree either");
+
+  app.click("tabFiles");
+  app.click("tabFiles");
+  await app.flush();
+  assert.equal(workspace.count, 1);
+  assert.equal(app.callsTo("GET", "/api/workspace")[0].query.path, "/docs");
+  workspace.at(0).resolve(jsonResponse({
+    root: "/docs",
+    tree: { children: [{ name: "b.md", path: "/docs/b.md", is_dir: false }] },
+  }));
+  await app.flush();
+  assert.match(app.document.getElementById("fileTree").textContent, /b\.md/);
+  app.click("btnToggleDrawer");
+  app.click("btnToggleDrawer");
+  await app.flush();
+  assert.equal(workspace.count, 1, "reopening the drawer reuses the loaded tree");
+});
+
+test("switching tabs cancels the obsolete preview refresh", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  app.click("btnModeSplit");
+  const renders = [];
+  const preview = app.win.livePreview;
+  const render = preview.render.bind(preview);
+  preview.render = (text) => { renders.push(text); render(text); };
+
+  app.append(" draft"); // Queues a preview for this tab.
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  await app.advance(300);
+  assert.deepEqual(renders, ["beta"], "the new preview is rendered once");
 });

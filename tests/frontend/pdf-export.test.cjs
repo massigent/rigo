@@ -11,6 +11,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createApp,
+  deferRoute,
 } = require("./harness.cjs");
 
 function stubObjectUrls(app) {
@@ -69,6 +70,38 @@ test("Esporta come PDF sends the buffer and downloads the answer", async (t) => 
   await app.advance(600);
   assert.equal(app.status(), "\u25cf Salvato");
   assert.equal(app.beforeUnloadBlocked(), false);
+});
+
+test("PDF progress does not stick to a tab or change another tab's save status", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const pdfs = deferRoute(app, "POST /api/export/pdf");
+  const urls = stubObjectUrls(app);
+  t.after(() => urls.restore());
+  const action = app.document.getElementById("actionExportPdf");
+
+  app.click("actionExportPdf");
+  await app.flush();
+  assert.equal(action.disabled, true);
+  assert.equal(app.status(), "● Salvato");
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  const saves = deferRoute(app, "POST /api/save");
+  app.append(" draft");
+  await app.advance(600);
+  assert.equal(saves.count, 1);
+
+  pdfs.at(0).resolve({ ok: true, blob: async () => ({ type: "application/pdf" }) });
+  await app.flush();
+  assert.equal(action.disabled, false);
+  assert.equal(app.value(), "beta draft");
+  assert.equal(app.status(), "● Salvataggio...", "PDF completion cannot clear B's real write indicator");
+  saves.at(0).reject(new Error("offline"));
+  await app.flush();
+  app.document.querySelector(".doc-tab").click();
+  await app.flush();
+  assert.equal(app.value(), "alpha");
+  assert.equal(app.status(), "● Salvato", "A never stored PDF progress as its save status");
 });
 
 test("a failed PDF export alerts and never dirties the save state", async (t) => {

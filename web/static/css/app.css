@@ -255,6 +255,10 @@ body.is-typing .status-bar:not(:hover) {
   margin-left: 6px;
 }
 
+.app-mark {
+  flex: none;
+}
+
 .doc-title-btn {
   background: transparent;
   border: 1px solid transparent;
@@ -406,7 +410,12 @@ body.is-typing .status-bar:not(:hover) {
   width: 100%;
 }
 
-.dropdown-item:hover {
+.dropdown-item:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.dropdown-item:hover:not(:disabled) {
   background: var(--border);
 }
 

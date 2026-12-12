@@ -1505,6 +1505,141 @@ body.typewriter-active .preview-scroll-wrapper {
   gap: 8px;
 }
 
+/* ------------------------------------------------------------- 11.6 Version history & draft recovery */
+.history-modal-card {
+  width: 860px;
+  max-width: 94vw;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.history-header .modal-title {
+  margin-bottom: 0;
+}
+
+.history-body {
+  display: flex;
+  gap: 16px;
+  min-height: 280px;
+  flex: 1;
+}
+
+.history-list {
+  width: 240px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 6px;
+}
+
+.history-group {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  padding: 8px 6px 4px;
+}
+
+.history-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--fg);
+  font-size: 13px;
+  padding: 6px;
+  cursor: pointer;
+}
+
+.history-item:hover {
+  background: var(--border);
+}
+
+.history-item.selected {
+  background: var(--accent-light);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.history-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  font-style: italic;
+}
+
+.history-preview-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-summary {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  min-height: 16px;
+}
+
+.history-preview {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.history-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.modal-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.draft-recovery-bar {
+  position: fixed;
+  top: 88px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  color: var(--fg);
+  font-size: 13px;
+  padding: 8px 12px;
+}
+
+.draft-recovery-bar.hidden {
+  display: none !important;
+}
+
 /* Table Insert Modal */
 .table-modal-card {
   max-width: 360px;

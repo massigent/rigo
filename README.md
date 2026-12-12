@@ -119,6 +119,29 @@ launch.
 - **Single instance** — launching a second copy (or a file from the file manager) forwards to the
   running one over an authenticated channel and opens the file there.
 
+### Version history and drafts
+
+- **Previous versions** — every save can snapshot the file under
+  `~/.rigo/history/<hash-of-real-path>/` (directory `0700`, files `0600`): the state about to be
+  replaced is captured first (the initial state and any external change), then the new content
+  when you save manually with `Ctrl+S` (a *checkpoint*) or when the last snapshot is older than
+  5 minutes. Two consecutive snapshots never hold the same content. Retention per file: everything
+  from the last 24 hours, one snapshot per hour up to 7 days, one per day up to 30 days, nothing
+  older, at most 300 snapshots. *Versioni precedenti…* in the actions menu (`Ctrl+Shift+H`, only
+  for documents with a path) previews any version as plain text; **Ripristina** replaces the buffer
+  as an ordinary edit (dirty, then saved through the usual revision check; disabled for read-only
+  documents), and **Apri in nuova scheda** opens it untitled. Renaming a file moves its history
+  along; a copy does not.
+- **Drafts** — while a tab has unconfirmed edits, its buffer is kept as a draft in
+  `~/.rigo/drafts/` (`0600`, sent after a ~3 s debounce and only when changed). A draft is deleted
+  as soon as the tab is saved, adopts the disk revision, or is closed discarding its edits;
+  drafts older than 30 days are purged. On the next start, leftover drafts are offered in a
+  non-blocking bar: **Recupera** opens each one in a new untitled tab (never over the original
+  file), **Ignora** deletes them.
+- **All local** — history and drafts live only under `~/.rigo/` on this machine, are never
+  uploaded anywhere, and deleting that folder permanently removes them (your documents are
+  unaffected).
+
 ## 🎨 Four signature themes
 
 1. **☀️ Carta** — crisp white paper, deep charcoal ink, electric blue caret.
@@ -132,6 +155,7 @@ launch.
 | :--- | :--- |
 | `Ctrl/Cmd + S` | Save now (auto-save is on by default) |
 | `Ctrl/Cmd + Shift + S` | Save as (write a copy) |
+| `Ctrl/Cmd + Shift + H` | Previous versions (documents with a path) |
 | `Ctrl/Cmd + O` | Open a Markdown file |
 | `Ctrl/Cmd + N` | New document |
 | `Ctrl/Cmd + P` | Print (always rendered, multi-page) |

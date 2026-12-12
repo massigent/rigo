@@ -1,0 +1,378 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  createApp,
+  deferRoute,
+  jsonResponse,
+  revOf,
+} = require("./harness.cjs");
+
+// Fake-clock "now" installed by the harness (2023-11-14T22:13:20Z).
+const NOW = 1700000000000;
+
+function draftPuts(app) {
+  return app.callsTo("PUT", "/api/draft");
+}
+function draftDeletes(app) {
+  return app.callsTo("DELETE", "/api/draft");
+}
+function tabLabels(app) {
+  return [...app.document.querySelectorAll(".doc-tab .doc-tab-label")].map((el) => el.textContent);
+}
+function historyVersions() {
+  return [
+    {
+      id: "1699996400000000001-aaaaaaaaaaaa",
+      time: NOW - 3600000,
+      size: 13,
+      revision: revOf("<b>uno</b> due"),
+      content: "<b>uno</b> due",
+    },
+    {
+      id: "1699910000000000002-bbbbbbbbbbbb",
+      time: NOW - 90000000,
+      size: 17,
+      revision: revOf("vecchia versione"),
+      content: "vecchia versione",
+    },
+  ];
+}
+function historyModalOpen(app) {
+  return !app.document.getElementById("historyModal").classList.contains("hidden");
+}
+
+// --------------------------------------------------------------- drafts
+
+test("an untitled draft is sent once after the debounce and not resent unchanged", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+
+  app.type("bozza senza titolo");
+  await app.advance(2999);
+  assert.equal(draftPuts(app).length, 0, "nothing before the ~3s debounce");
+
+  await app.advance(1);
+  assert.equal(draftPuts(app).length, 1);
+  const sent = draftPuts(app)[0].body;
+  assert.match(sent.id, /^[a-z0-9-]{8,64}$/);
+  assert.equal(sent.content, "bozza senza titolo");
+  assert.equal(sent.path, "");
+  // Draft traffic leaves the document protocol alone.
+  assert.equal(app.status(), "○ Non salvato");
+  assert.equal(app.beforeUnloadBlocked(), true);
+
+  await app.advance(10000);
+  assert.equal(draftPuts(app).length, 1, "no timer, no resend");
+
+  // Re-dispatching input with the very same content must not resend either.
+  app.type("bozza senza titolo");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1, "unchanged content is not resent");
+
+  app.type("bozza senza titolo!");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 2, "changed content is sent again");
+  assert.equal(draftPuts(app)[1].body.id, sent.id, "the tab keeps its stable draft id");
+});
+
+test("a conflicted titled buffer drafts its path, and a successful save deletes the draft", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  app.append(" draft");
+  // The file changes externally before the autosave: the autosave conflicts
+  // and the buffer stays unconfirmed, which is exactly the draft case.
+  app.files["/docs/a.md"] = { content: "external", mod_time: 9000 };
+  await app.advance(3000);
+
+  assert.equal(draftPuts(app).length, 1);
+  const sent = draftPuts(app)[0].body;
+  assert.equal(sent.path, "/docs/a.md");
+  assert.equal(sent.content, "alpha draft");
+  assert.ok(app.draftsStore[sent.id], "draft is on the server");
+
+  // Disk agrees with the baseline again; Ctrl+S now succeeds and cleans up.
+  app.files["/docs/a.md"] = { content: "alpha", mod_time: 1000 };
+  app.ctrlS();
+  await app.flush();
+  assert.equal(app.status(), "● Salvato");
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, sent.id);
+  assert.equal(app.draftsStore[sent.id], undefined);
+});
+
+test("discarding a dirty untitled tab deletes its draft", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+
+  app.type("da buttare");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+  const id = draftPuts(app)[0].body.id;
+
+  app.confirmAnswers.push(true);
+  app.document.querySelector(".doc-tab-close").click();
+  await app.flush();
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, id);
+  assert.equal(app.value(), "");
+});
+
+// --------------------------------------------------------------- recovery
+
+test("stray drafts from a previous session are offered and recovered into a new untitled tab", async (t) => {
+  const app = await createApp({
+    drafts: [
+      { id: "recovered-123", title: "Appunti", path: "/docs/a.md", content: "testo recuperato", updated: 42 },
+    ],
+  });
+  t.after(() => app.close());
+  await app.flush();
+
+  const bar = app.document.getElementById("draftRecoveryBar");
+  assert.equal(bar.classList.contains("hidden"), false, "recovery bar is shown");
+  assert.equal(
+    app.document.getElementById("draftRecoveryText").textContent,
+    "Trovate 1 bozze non salvate dall'ultima sessione"
+  );
+
+  app.click("btnDraftRecover");
+  await app.flush();
+  await app.flush();
+
+  assert.equal(bar.classList.contains("hidden"), true);
+  assert.deepEqual(tabLabels(app), ["a.md", "Bozza recuperata – Appunti"]);
+  assert.equal(app.value(), "testo recuperato");
+  assert.equal(app.pathLabel(), "Senza titolo", "recovered over no original file");
+  assert.equal(app.files["/docs/a.md"].content, "alpha", "the original file is untouched");
+  assert.equal(app.saveCalls().length, 0, "recovery writes nothing directly");
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, "recovered-123", "the old draft is deleted once recovered");
+  assert.equal(app.draftsStore["recovered-123"], undefined);
+  assert.equal(app.beforeUnloadBlocked(), true, "the recovered buffer is not silently discardable");
+});
+
+test("ignoring the recovery offer deletes the stray drafts", async (t) => {
+  const app = await createApp({
+    drafts: [
+      { id: "stray-one-111", title: "Uno", path: "", content: "uno", updated: 1 },
+      { id: "stray-two-222", title: "Due", path: "/docs/b.md", content: "due", updated: 2 },
+    ],
+  });
+  t.after(() => app.close());
+  await app.flush();
+
+  assert.equal(
+    app.document.getElementById("draftRecoveryText").textContent,
+    "Trovate 2 bozze non salvate dall'ultima sessione"
+  );
+  app.click("btnDraftIgnore");
+  await app.flush();
+
+  assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), true);
+  assert.deepEqual(draftDeletes(app).map((c) => c.query.id).sort(), ["stray-one-111", "stray-two-222"]);
+  assert.deepEqual(tabLabels(app), ["a.md"]);
+  assert.equal(app.value(), "alpha");
+});
+
+test("no recovery bar when there are no stray drafts", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  await app.flush();
+  assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), true);
+});
+
+// --------------------------------------------------------------- history modal
+
+test("history lists versions grouped by day and previews the newest as plain text", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  assert.equal(app.document.getElementById("actionHistory").disabled, false);
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+
+  assert.equal(historyModalOpen(app), true);
+  const dialog = app.document.querySelector("#historyModal .modal-card");
+  assert.equal(dialog.getAttribute("role"), "dialog");
+  assert.equal(dialog.getAttribute("aria-modal"), "true");
+  assert.ok(dialog.getAttribute("aria-labelledby"));
+
+  const list = app.document.getElementById("historyList");
+  assert.match(list.textContent, /Oggi/);
+  assert.match(list.textContent, /Ieri/);
+  assert.equal(list.querySelectorAll(".history-item").length, 2);
+
+  const preview = app.document.getElementById("historyPreview");
+  assert.equal(preview.textContent, "<b>uno</b> due");
+  assert.equal(preview.querySelector("b"), null, "version content is never interpreted as HTML");
+  assert.match(
+    app.document.getElementById("historySummary").textContent,
+    /^\+2 \/ −1 parole rispetto al testo attuale$/
+  );
+  assert.equal(app.saveCalls().length, 0);
+});
+
+test("restoring a version is an ordinary edit: dirty now, saved by the normal path", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+  app.click("btnHistoryRestore");
+  await app.flush();
+
+  assert.equal(historyModalOpen(app), false);
+  assert.equal(app.value(), "<b>uno</b> due");
+  assert.equal(app.saveCalls().length, 0, "restore does not write to disk directly");
+  assert.match(app.status(), /Modificato/);
+  assert.equal(app.beforeUnloadBlocked(), true);
+
+  await app.advance(600);
+  assert.equal(app.saveCalls().length, 1, "the normal autosave persists the restored text");
+  assert.equal(app.lastSave().body.content, "<b>uno</b> due");
+  assert.equal(app.lastSave().body.expected_revision, revOf("alpha"), "with the revision check");
+});
+
+test("restoring over unsaved edits asks first; refusing keeps buffer and modal", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+  app.append(" mio lavoro");
+
+  app.confirmAnswers.push(false);
+  app.click("btnHistoryRestore");
+  await app.flush();
+  assert.equal(app.value(), "alpha mio lavoro");
+  assert.equal(historyModalOpen(app), true);
+
+  app.confirmAnswers.push(true);
+  app.click("btnHistoryRestore");
+  await app.flush();
+  assert.equal(app.value(), "<b>uno</b> due");
+  assert.equal(historyModalOpen(app), false);
+});
+
+test("restore is disabled for a read-only document", async (t) => {
+  const app = await createApp({
+    files: { "/docs/a.md": { content: "alpha", mod_time: 1000, read_only: true } },
+    historyVersions: historyVersions(),
+  });
+  t.after(() => app.close());
+
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+
+  assert.equal(app.document.getElementById("historyPreview").textContent, "<b>uno</b> due");
+  assert.equal(app.document.getElementById("btnHistoryRestore").disabled, true);
+  app.click("btnHistoryRestore");
+  await app.flush();
+  assert.equal(app.value(), "alpha");
+  await app.advance(600);
+  assert.equal(app.saveCalls().length, 0);
+});
+
+test("a late history list for the previous document is ignored after a document change", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  const lists = deferRoute(app, "GET /api/history");
+  app.click("actionHistory");
+  await app.flush();
+  assert.equal(lists.count, 1);
+
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  assert.equal(app.value(), "beta");
+
+  lists.at(0).resolve(jsonResponse({
+    path: "/docs/a.md",
+    versions: historyVersions().map(({ content, ...rest }) => rest),
+  }));
+  await app.flush();
+
+  assert.equal(
+    app.document.getElementById("historyList").querySelectorAll(".history-item").length, 0,
+    "the stale list is not rendered"
+  );
+  assert.equal(app.document.getElementById("historyPreview").textContent, "");
+  assert.equal(app.value(), "beta");
+});
+
+test("a late history version answer is ignored after a document change", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  const versions = deferRoute(app, "GET /api/history/version");
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+  assert.equal(versions.count, 1, "the newest version was requested");
+
+  app.emitSse("/docs/b.md");
+  await app.flush();
+  versions.at(0).resolve(jsonResponse({
+    id: historyVersions()[0].id,
+    time: NOW - 3600000,
+    revision: revOf("fantasma tardivo"),
+    content: "fantasma tardivo",
+  }));
+  await app.flush();
+
+  assert.notEqual(app.document.getElementById("historyPreview").textContent, "fantasma tardivo");
+  assert.equal(app.value(), "beta");
+});
+
+test("history cannot be opened for an untitled document", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+
+  assert.equal(app.document.getElementById("actionHistory").disabled, true);
+  app.press({ key: "H", code: "KeyH", ctrlKey: true, shiftKey: true });
+  await app.flush();
+  assert.equal(historyModalOpen(app), false);
+  assert.equal(app.callsTo("GET", "/api/history").length, 0);
+});
+
+test("opening a version in a new tab leaves the current document untouched", async (t) => {
+  const app = await createApp({ historyVersions: historyVersions() });
+  t.after(() => app.close());
+
+  app.click("actionHistory");
+  await app.flush();
+  await app.flush();
+  app.click("btnHistoryOpenNew");
+  await app.flush();
+
+  assert.equal(historyModalOpen(app), false);
+  assert.deepEqual(tabLabels(app), ["a.md", "Senza titolo.md"]);
+  assert.equal(app.value(), "<b>uno</b> due");
+  assert.equal(app.pathLabel(), "Senza titolo");
+  assert.equal(app.saveCalls().length, 0);
+});
+
+// --------------------------------------------------------------- checkpoint
+
+test("Ctrl+S sends checkpoint while autosave does not", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  app.append(" manuale");
+  app.ctrlS();
+  await app.flush();
+  assert.equal(app.saveCalls().length, 1);
+  assert.equal(app.lastSave().body.checkpoint, true);
+
+  app.append(" automatico");
+  await app.advance(600);
+  assert.equal(app.saveCalls().length, 2);
+  assert.equal(app.lastSave().body.checkpoint, false);
+});

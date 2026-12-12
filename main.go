@@ -114,6 +114,9 @@ type SaveRequest struct {
 	// conflict. It is not a persistent flag and it never resurrects a deleted
 	// file that the client knew about.
 	Force bool `json:"force,omitempty"`
+	// Checkpoint asks for a history snapshot of the written content even
+	// when the last snapshot is younger than the throttle (manual save).
+	Checkpoint bool `json:"checkpoint,omitempty"`
 	// ModTime is the legacy baseline. It is accepted for JSON compatibility but
 	// ignored: a legacy client sending only mod_time (including 0) now gets 428
 	// revision_required instead of silently bypassing the check.
@@ -1646,6 +1649,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, v interface{}) error
 
 func setupMux() *http.ServeMux {
 	mux := http.NewServeMux()
+	registerHistoryDraftRoutes(mux)
 
 	// API endpoints
 	mux.HandleFunc("/api/init", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
@@ -1930,6 +1934,11 @@ func setupMux() *http.ServeMux {
 			return
 		}
 
+		// Version history (best-effort, never fails the save): capture the
+		// on-disk state about to be replaced when it is not already the
+		// newest snapshot (initial state / external changes).
+		maybeSnapshotBeforeSave(writePath, snap)
+
 		// Atomic write. A permission/read-only-filesystem error discovered here is
 		// still a refusal (never a success): 403 write_forbidden, distinct from a
 		// content conflict.
@@ -1941,6 +1950,10 @@ func setupMux() *http.ServeMux {
 		// Revision of the content that was actually written (atomicWrite replaces
 		// the file with exactly these bytes on success).
 		revision := contentRevision([]byte(req.Content))
+
+		// Version history (best-effort): snapshot the new content on a manual
+		// checkpoint or when the last snapshot is older than the throttle.
+		maybeSnapshotAfterSave(writePath, []byte(req.Content), revision, req.Checkpoint)
 
 		var newModTime int64
 		if fi, err := os.Stat(writePath); err == nil {
@@ -2279,6 +2292,14 @@ func setupMux() *http.ServeMux {
 			}
 		}
 
+		// History keys are resolved (symlinks included) before the file moves,
+		// so the move below still knows the old key after the source is gone.
+		var histOldReal, histNewReal string
+		if oldAbs != "" && oldAbs != newAbs && !copySource {
+			histOldReal = historyRealPath(oldAbs)
+			histNewReal = historyRealPath(newAbs)
+		}
+
 		if err := atomicWrite(newAbs, []byte(req.Content)); err != nil {
 			status, code := writeFailureStatus(err)
 			writeAPIError(w, status, code, "", newAbs, "", err.Error())
@@ -2303,6 +2324,12 @@ func setupMux() *http.ServeMux {
 				})
 				return
 			}
+		}
+
+		// Best-effort: a successful rename (not a copy) carries its history
+		// to the new path.
+		if histOldReal != "" {
+			moveHistoryDir(histOldReal, histNewReal)
 		}
 
 		var newMod int64

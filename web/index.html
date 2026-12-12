@@ -109,6 +109,7 @@
           <button id="actionOpen" class="dropdown-item">📂 Apri File... <span class="shortcut">Ctrl+O</span></button>
           <button id="actionSave" class="dropdown-item">💾 Salva <span class="shortcut">Ctrl+S</span></button>
           <button id="actionSaveAs" class="dropdown-item">📑 Salva con nome (crea una copia)... <span class="shortcut">Ctrl+Shift+S</span></button>
+          <button id="actionHistory" class="dropdown-item" disabled>🕘 Versioni precedenti… <span class="shortcut">Ctrl+Shift+H</span></button>
           <div class="dropdown-sep"></div>
           <button id="actionExportHtml" class="dropdown-item">🌐 Export Standalone HTML</button>
           <button id="actionExportPdf" class="dropdown-item">📄 Esporta come PDF</button>
@@ -122,6 +123,14 @@
 
   <!-- Document tabs: every open file keeps its own buffer and revision state -->
   <div id="docTabs" class="doc-tabs" role="tablist" aria-label="Documenti aperti"></div>
+
+  <!-- Recovered drafts notice (non-blocking, shown after boot when drafts
+       from a previous session belong to no open tab) -->
+  <div id="draftRecoveryBar" class="draft-recovery-bar hidden" role="region" aria-label="Bozze non salvate">
+    <span id="draftRecoveryText"></span>
+    <button id="btnDraftRecover" class="modal-btn primary">Recupera</button>
+    <button id="btnDraftIgnore" class="modal-btn secondary">Ignora</button>
+  </div>
 
   <!-- Slide-Out Navigation Drawer (Outline & Files) -->
   <aside id="sideDrawer" class="side-drawer collapsed">
@@ -310,6 +319,28 @@
       </div>
       <div class="modal-actions">
         <button id="statsModalClose" class="modal-btn primary">Chiudi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Version History Modal -->
+  <div id="historyModal" class="modal-backdrop hidden">
+    <div class="modal-card history-modal-card" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
+      <div class="history-header">
+        <h3 id="historyModalTitle" class="modal-title">Versioni precedenti</h3>
+        <button id="btnHistoryClose" class="fs-close-btn" title="Chiudi (Esc)">✕</button>
+      </div>
+      <div class="history-body">
+        <div id="historyList" class="history-list"></div>
+        <div class="history-preview-pane">
+          <div id="historySummary" class="history-summary"></div>
+          <pre id="historyPreview" class="history-preview"></pre>
+        </div>
+      </div>
+      <div class="modal-actions history-actions">
+        <button id="btnHistoryRestore" class="modal-btn primary">Ripristina</button>
+        <button id="btnHistoryOpenNew" class="modal-btn secondary">Apri in nuova scheda</button>
+        <button id="btnHistoryDismiss" class="modal-btn secondary">Chiudi</button>
       </div>
     </div>
   </div>

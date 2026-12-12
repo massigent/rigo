@@ -40,7 +40,9 @@
   // fragment navigation would otherwise be ambiguous). Keep this list in
   // sync when ids are added to index.html.
   var RESERVED_ID_LIST = (
-    "actionExportHtml actionExportPdf actionFullscreen actionNew actionOpen actionPrint actionSave actionSaveAs " +
+    "actionExportHtml actionExportPdf actionFullscreen actionHistory actionNew actionOpen actionPrint actionSave actionSaveAs " +
+    "btnDraftIgnore btnDraftRecover btnHistoryClose btnHistoryDismiss btnHistoryOpenNew btnHistoryRestore " +
+    "draftRecoveryBar draftRecoveryText historyList historyModal historyModalTitle historyPreview historySummary " +
     "actionsMenu audioIcon boxAvgWordLen boxChars boxCharsNoSpaces boxParagraphs boxReadTime boxSentences " +
     "boxSpeakingTime boxWords btnActionsMenu btnAudioToggle btnCloseDrawer btnFocusDim btnFontMenu btnFsCancel " +
     "btnFsClose btnFsConfirm btnFsNewFolder btnFsUp btnModeLive btnModeRaw btnModeSplit btnTableCancel " +

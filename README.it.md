@@ -119,6 +119,30 @@ primo avvio.
 - **Istanza singola** — avviare una seconda copia (o un file dal file manager) inoltra alla
   prima tramite un canale autenticato e vi apre il file.
 
+### Cronologia delle versioni e bozze
+
+- **Versioni precedenti** — ogni salvataggio può creare uno snapshot del file in
+  `~/.rigo/history/<hash-del-percorso-reale>/` (directory `0700`, file `0600`): prima viene
+  catturato lo stato che sta per essere sostituito (lo stato iniziale e ogni modifica esterna),
+  poi il nuovo contenuto quando salvi manualmente con `Ctrl+S` (un *checkpoint*) oppure quando
+  l'ultimo snapshot ha più di 5 minuti. Due snapshot consecutivi non contengono mai lo stesso
+  contenuto. Conservazione per file: tutto delle ultime 24 ore, uno snapshot per ora fino a
+  7 giorni, uno per giorno fino a 30 giorni, nulla oltre, al massimo 300 snapshot. La voce
+  *Versioni precedenti…* nel menu azioni (`Ctrl+Shift+H`, solo per documenti con percorso)
+  mostra l'anteprima in solo testo di ogni versione; **Ripristina** sostituisce il buffer come
+  una normale modifica (diventa sporco e viene salvato con il consueto controllo di revisione;
+  disabilitato per i documenti in sola lettura) e **Apri in nuova scheda** la apre senza titolo.
+  Rinominare un file sposta con sé la sua cronologia; una copia no.
+- **Bozze** — finché una scheda ha modifiche non confermate, il suo buffer è conservato come
+  bozza in `~/.rigo/drafts/` (`0600`, inviata con debounce di ~3 s e solo se cambiata). La bozza
+  viene eliminata appena la scheda è salvata, adotta la revisione su disco o viene chiusa
+  scartando le modifiche; le bozze più vecchie di 30 giorni vengono eliminate. Al successivo
+  avvio, le bozze rimaste sono proposte in una barra non bloccante: **Recupera** apre ognuna in
+  una nuova scheda senza titolo (mai sopra il file originale), **Ignora** le elimina.
+- **Tutto locale** — cronologia e bozze vivono solo sotto `~/.rigo/` su questa macchina, non
+  vengono mai inviate in rete e cancellare quella cartella le rimuove definitivamente (i tuoi
+  documenti non sono toccati).
+
 ## 🎨 Quattro temi d'autore
 
 1. **☀️ Carta** — carta bianca netta, inchiostro grigio scuro, cursore blu elettrico.
@@ -132,6 +156,7 @@ primo avvio.
 | :--- | :--- |
 | `Ctrl/Cmd + S` | Salva subito (il salvataggio automatico è attivo di default) |
 | `Ctrl/Cmd + Shift + S` | Salva con nome (scrive una copia) |
+| `Ctrl/Cmd + Shift + H` | Versioni precedenti (documenti con percorso) |
 | `Ctrl/Cmd + O` | Apri un file Markdown |
 | `Ctrl/Cmd + N` | Nuovo documento |
 | `Ctrl/Cmd + P` | Stampa (sempre renderizzata, multi-pagina) |

@@ -2,6 +2,7 @@
 
 Rigo is a local-first Markdown editor for focused writing.
 
+- [v1.3.0 — Linux x86_64, Windows x64, macOS](v1.3.0/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Version history up to 30 days back and recovery of unsaved drafts after an abrupt exit, stored locally.
 - [v1.2.2 — Linux x86_64, Windows x64, macOS](v1.2.2/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Saving through a symlink updates the real file, oversized files are refused clearly, PDF export warns about omitted characters, and a sturdier preview sanitizer.
 - [v1.2.1 — Linux x86_64, Windows x64, macOS](v1.2.1/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Faster startup, safer tab switching during writes, a separate app-mode browser profile, and a new logo.
 - [v1.2.0 — Linux x86_64, Windows x64, macOS](v1.2.0/): Ubuntu DEB, Fedora RPM, portable AppImage, Windows setup and SHA-256 checksums. Document tabs (one buffer per open file) and direct multi-page PDF export.

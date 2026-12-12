@@ -57,13 +57,13 @@ documenti non lasciano mai la macchina: local-first per architettura, non per pr
 ## Scarica
 
 I pacchetti precompilati per **Linux, Windows e macOS** sono nella
-[pagina del rilascio v1.2.2](https://github.com/massigent/rigo/releases/tag/v1.2.2), con
+[pagina del rilascio v1.3.0](https://github.com/massigent/rigo/releases/tag/v1.3.0), con
 `SHA256SUMS` per la verifica:
 
 | Sistema | Pacchetto | Installazione |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.2-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.2-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.3.0-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.3.0-1.x86_64.rpm` |
 | Qualsiasi Linux | `Rigo-x86_64.AppImage` | `chmod +x` e via (nessuna installazione; `APPIMAGE_EXTRACT_AND_RUN=1` senza FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Esegui l'installatore dal tuo account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Estrai, sposta `Rigo.app` in Applicazioni |
@@ -121,18 +121,21 @@ primo avvio.
 
 ### Cronologia delle versioni e bozze
 
-- **Versioni precedenti** — ogni salvataggio può creare uno snapshot del file in
-  `~/.rigo/history/<hash-del-percorso-reale>/` (directory `0700`, file `0600`): prima viene
-  catturato lo stato che sta per essere sostituito (lo stato iniziale e ogni modifica esterna),
-  poi il nuovo contenuto quando salvi manualmente con `Ctrl+S` (un *checkpoint*) oppure quando
-  l'ultimo snapshot ha più di 5 minuti. Due snapshot consecutivi non contengono mai lo stesso
-  contenuto. Conservazione per file: tutto delle ultime 24 ore, uno snapshot per ora fino a
-  7 giorni, uno per giorno fino a 30 giorni, nulla oltre, al massimo 300 snapshot. La voce
-  *Versioni precedenti…* nel menu azioni (`Ctrl+Shift+H`, solo per documenti con percorso)
-  mostra l'anteprima in solo testo di ogni versione; **Ripristina** sostituisce il buffer come
-  una normale modifica (diventa sporco e viene salvato con il consueto controllo di revisione;
-  disabilitato per i documenti in sola lettura) e **Apri in nuova scheda** la apre senza titolo.
-  Rinominare un file sposta con sé la sua cronologia; una copia no.
+- **Versioni precedenti** — i salvataggi conservano copie del file in
+  `~/.rigo/history/<hash-del-percorso-reale>/` (directory `0700`, file `0600`). Il nuovo
+  contenuto viene conservato quando salvi manualmente con `Ctrl+S` (un *checkpoint*) oppure
+  quando l'ultima versione ha più di 5 minuti, così l'autosave non riempie la cronologia. Prima
+  di un salvataggio viene conservato anche lo stato su disco quando non l'ha scritto Rigo: il
+  file originale, una modifica fatta da un altro programma, l'ultimo autosave di una sessione
+  precedente. Due versioni consecutive non hanno mai lo stesso contenuto. Conservazione per file:
+  tutto delle ultime 24 ore, una versione per ora fino a 7 giorni, una per giorno fino a 30
+  giorni, nulla oltre; sopra le 300 versioni si sfoltisce prima l'ultimo giorno, così i giorni
+  precedenti restano. La voce *Versioni precedenti…* nel menu azioni (`Ctrl+Shift+H`, solo per
+  documenti con percorso) mostra l'anteprima in solo testo di ogni versione con la differenza di
+  parole; **Ripristina** sostituisce il buffer come una normale modifica (annullabile con
+  `Ctrl+Z`, salvata con il consueto controllo di revisione, disabilitata per i documenti in sola
+  lettura) e **Apri in nuova scheda** la apre senza titolo. Rinominare un file sposta con sé la
+  sua cronologia; una copia no.
 - **Bozze** — finché una scheda ha modifiche non confermate, il suo buffer è conservato come
   bozza in `~/.rigo/drafts/` (`0600`, inviata con debounce di ~3 s e solo se cambiata). La bozza
   viene eliminata appena la scheda è salvata, adotta la revisione su disco o viene chiusa
@@ -200,6 +203,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 
 | Versione | Focus |
 | :--- | :--- |
+| [1.3.0](docs/releases/v1.3.0.md) | **Cronologia delle versioni e recupero bozze**: torna alle versioni precedenti di un file fino a 30 giorni prima e recupera il testo non salvato dopo una chiusura improvvisa, tutto in locale. |
 | [1.2.2](docs/releases/v1.2.2.md) | **File più sicuri e anteprima più solida**: salvare un documento collegato (symlink) aggiorna il file reale, i file troppo grandi sono rifiutati con chiarezza, l’export PDF avvisa dei caratteri omessi, filtro dell’anteprima e accessibilità rafforzati. |
 | [1.2.1](docs/releases/v1.2.1.md) | **Un desktop più rapido e discreto**: salvataggi più affidabili tra le schede, meno lavoro all’avvio, profilo browser dedicato senza sincronizzazione e nuovo logo. |
 | [1.2.0](docs/releases/v1.2.0.md) | **Schede documenti ed esportazione PDF diretta**: ogni file si apre nella propria scheda con il proprio stato, e il buffer a schermo diventa un vero PDF multi-pagina in un clic — senza strumenti esterni. |

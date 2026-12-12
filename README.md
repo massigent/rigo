@@ -56,13 +56,13 @@ machine: local-first by architecture, not by promise.**
 ## Download
 
 Prebuilt packages for **Linux, Windows and macOS** are on the
-[v1.2.2 release page](https://github.com/massigent/rigo/releases/tag/v1.2.2), with
+[v1.3.0 release page](https://github.com/massigent/rigo/releases/tag/v1.3.0), with
 `SHA256SUMS` for verification:
 
 | System | Package | Install |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.2-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.2-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.3.0-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.3.0-1.x86_64.rpm` |
 | Any Linux | `Rigo-x86_64.AppImage` | `chmod +x` and run (no installation; `APPIMAGE_EXTRACT_AND_RUN=1` without FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Run the setup from your account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Extract, move `Rigo.app` to Applications |
@@ -121,17 +121,19 @@ launch.
 
 ### Version history and drafts
 
-- **Previous versions** — every save can snapshot the file under
-  `~/.rigo/history/<hash-of-real-path>/` (directory `0700`, files `0600`): the state about to be
-  replaced is captured first (the initial state and any external change), then the new content
-  when you save manually with `Ctrl+S` (a *checkpoint*) or when the last snapshot is older than
-  5 minutes. Two consecutive snapshots never hold the same content. Retention per file: everything
+- **Previous versions** — saves snapshot the file under `~/.rigo/history/<hash-of-real-path>/`
+  (directory `0700`, files `0600`). The new content is kept when you save manually with `Ctrl+S`
+  (a *checkpoint*) or when the last snapshot is older than 5 minutes, so autosave never floods
+  the history. Before a save, the on-disk state is captured too when Rigo did not write it
+  itself: the original file, a change made by another program, the last autosave of a previous
+  session. Two consecutive snapshots never hold the same content. Retention per file: everything
   from the last 24 hours, one snapshot per hour up to 7 days, one per day up to 30 days, nothing
-  older, at most 300 snapshots. *Versioni precedenti…* in the actions menu (`Ctrl+Shift+H`, only
-  for documents with a path) previews any version as plain text; **Ripristina** replaces the buffer
-  as an ordinary edit (dirty, then saved through the usual revision check; disabled for read-only
-  documents), and **Apri in nuova scheda** opens it untitled. Renaming a file moves its history
-  along; a copy does not.
+  older; above 300 snapshots the most recent day is thinned first, so older days survive.
+  *Versioni precedenti…* in the actions menu (`Ctrl+Shift+H`, only for documents with a path)
+  previews any version as plain text with a word count difference; **Ripristina** replaces the
+  buffer as an ordinary edit (undoable with `Ctrl+Z`, saved through the usual revision check,
+  disabled for read-only documents), and **Apri in nuova scheda** opens it untitled. Renaming a
+  file moves its history along; a copy does not.
 - **Drafts** — while a tab has unconfirmed edits, its buffer is kept as a draft in
   `~/.rigo/drafts/` (`0600`, sent after a ~3 s debounce and only when changed). A draft is deleted
   as soon as the tab is saved, adopts the disk revision, or is closed discarding its edits;
@@ -198,6 +200,7 @@ A **native Rust prototype** of the editor (egui, no browser) lives on the
 
 | Version | Focus |
 | :--- | :--- |
+| [1.3.0](docs/releases/v1.3.0.md) | **Version history and draft recovery**: go back to earlier versions of a file up to 30 days, and recover unsaved text after an abrupt exit — all stored locally. |
 | [1.2.2](docs/releases/v1.2.2.md) | **Safer files and a sturdier preview**: saving a symlinked document updates the real file, oversized files are refused cleanly, PDF export warns about omitted characters, and the preview sanitizer and accessibility are hardened. |
 | [1.2.1](docs/releases/v1.2.1.md) | **A quieter, faster desktop experience**: safer saves across tab switches, less startup work, an isolated desktop browser profile with sync disabled, and a new logo. |
 | [1.2.0](docs/releases/v1.2.0.md) | **Document tabs and direct PDF export**: every file opens in its own tab with its own state, and the on-screen buffer becomes a real multi-page PDF in one click — no external tool. |

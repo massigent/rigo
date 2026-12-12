@@ -56,13 +56,13 @@ machine: local-first by architecture, not by promise.**
 ## Download
 
 Prebuilt packages for **Linux, Windows and macOS** are on the
-[v1.2.1 release page](https://github.com/massigent/rigo/releases/tag/v1.2.1), with
+[v1.2.2 release page](https://github.com/massigent/rigo/releases/tag/v1.2.2), with
 `SHA256SUMS` for verification:
 
 | System | Package | Install |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.1-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.1-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.2-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.2-1.x86_64.rpm` |
 | Any Linux | `Rigo-x86_64.AppImage` | `chmod +x` and run (no installation; `APPIMAGE_EXTRACT_AND_RUN=1` without FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Run the setup from your account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Extract, move `Rigo.app` to Applications |
@@ -174,6 +174,7 @@ A **native Rust prototype** of the editor (egui, no browser) lives on the
 
 | Version | Focus |
 | :--- | :--- |
+| [1.2.2](docs/releases/v1.2.2.md) | **Safer files and a sturdier preview**: saving a symlinked document updates the real file, oversized files are refused cleanly, PDF export warns about omitted characters, and the preview sanitizer and accessibility are hardened. |
 | [1.2.1](docs/releases/v1.2.1.md) | **A quieter, faster desktop experience**: safer saves across tab switches, less startup work, an isolated desktop browser profile with sync disabled, and a new logo. |
 | [1.2.0](docs/releases/v1.2.0.md) | **Document tabs and direct PDF export**: every file opens in its own tab with its own state, and the on-screen buffer becomes a real multi-page PDF in one click — no external tool. |
 | [1.1.1](docs/releases/v1.1.1.md) | **Upgrades keep your preferences**: the browser profile — theme, font, view mode, typewriter, focus, sound — is carried over from the previous name instead of being recreated. |

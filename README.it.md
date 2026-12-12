@@ -57,13 +57,13 @@ documenti non lasciano mai la macchina: local-first per architettura, non per pr
 ## Scarica
 
 I pacchetti precompilati per **Linux, Windows e macOS** sono nella
-[pagina del rilascio v1.2.1](https://github.com/massigent/rigo/releases/tag/v1.2.1), con
+[pagina del rilascio v1.2.2](https://github.com/massigent/rigo/releases/tag/v1.2.2), con
 `SHA256SUMS` per la verifica:
 
 | Sistema | Pacchetto | Installazione |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.1-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.1-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.2.2-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.2.2-1.x86_64.rpm` |
 | Qualsiasi Linux | `Rigo-x86_64.AppImage` | `chmod +x` e via (nessuna installazione; `APPIMAGE_EXTRACT_AND_RUN=1` senza FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Esegui l'installatore dal tuo account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Estrai, sposta `Rigo.app` in Applicazioni |
@@ -175,6 +175,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 
 | Versione | Focus |
 | :--- | :--- |
+| [1.2.2](docs/releases/v1.2.2.md) | **File più sicuri e anteprima più solida**: salvare un documento collegato (symlink) aggiorna il file reale, i file troppo grandi sono rifiutati con chiarezza, l’export PDF avvisa dei caratteri omessi, filtro dell’anteprima e accessibilità rafforzati. |
 | [1.2.1](docs/releases/v1.2.1.md) | **Un desktop più rapido e discreto**: salvataggi più affidabili tra le schede, meno lavoro all’avvio, profilo browser dedicato senza sincronizzazione e nuovo logo. |
 | [1.2.0](docs/releases/v1.2.0.md) | **Schede documenti ed esportazione PDF diretta**: ogni file si apre nella propria scheda con il proprio stato, e il buffer a schermo diventa un vero PDF multi-pagina in un clic — senza strumenti esterni. |
 | [1.1.1](docs/releases/v1.1.1.md) | **Gli aggiornamenti conservano le preferenze**: il profilo del browser — tema, font, vista, typewriter, focus, suono — viene portato dal vecchio nome invece di essere ricreato. |

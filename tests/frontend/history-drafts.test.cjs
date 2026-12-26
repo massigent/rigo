@@ -148,10 +148,100 @@ test("stray drafts from a previous session are offered and recovered into a new 
   assert.equal(app.pathLabel(), "Senza titolo", "recovered over no original file");
   assert.equal(app.files["/docs/a.md"].content, "alpha", "the original file is untouched");
   assert.equal(app.saveCalls().length, 0, "recovery writes nothing directly");
-  assert.equal(draftDeletes(app).length, 1);
-  assert.equal(draftDeletes(app)[0].query.id, "recovered-123", "the old draft is deleted once recovered");
-  assert.equal(app.draftsStore["recovered-123"], undefined);
+  assert.equal(draftDeletes(app).length, 0, "the old draft is never deleted on recovery");
+  assert.ok(app.draftsStore["recovered-123"], "the old draft stays on the server");
   assert.equal(app.beforeUnloadBlocked(), true, "the recovered buffer is not silently discardable");
+
+  // The recovered tab adopts the old draft id: its debounced send overwrites it.
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+  assert.equal(draftPuts(app)[0].body.id, "recovered-123", "the next PUT uses the old id");
+  assert.equal(draftPuts(app)[0].body.content, "testo recuperato");
+  assert.equal(draftDeletes(app).length, 0);
+  assert.equal(app.draftsStore["recovered-123"].content, "testo recuperato");
+
+  // Discarding the recovered tab deletes the draft it adopted.
+  app.confirmAnswers.push(true);
+  app.document.querySelectorAll(".doc-tab-close")[1].click();
+  await app.flush();
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, "recovered-123");
+  assert.equal(app.draftsStore["recovered-123"], undefined);
+});
+
+test("recovering two drafts at once deletes neither, and each tab keeps its own id", async (t) => {
+  const app = await createApp({
+    drafts: [
+      { id: "rec-first-1111", title: "Prima", path: "", content: "primo testo", updated: 1 },
+      { id: "rec-second-22", title: "Seconda", path: "", content: "secondo testo", updated: 2 },
+    ],
+  });
+  t.after(() => app.close());
+  await app.flush();
+
+  app.click("btnDraftRecover");
+  await app.flush();
+  await app.flush();
+  assert.deepEqual(tabLabels(app), ["a.md", "Bozza recuperata – Seconda", "Bozza recuperata – Prima"]);
+  assert.equal(draftDeletes(app).length, 0, "no draft is deleted while recovering");
+  assert.ok(app.draftsStore["rec-first-1111"] && app.draftsStore["rec-second-22"]);
+
+  await app.advance(3000);
+  const ids = draftPuts(app).map((c) => c.body.id).sort();
+  assert.deepEqual(ids, ["rec-first-1111", "rec-second-22"], "each recovered tab overwrites its own old draft");
+  assert.equal(draftDeletes(app).length, 0);
+});
+
+test("a recovered draft with empty content is kept on the server until its tab is closed", async (t) => {
+  const app = await createApp({
+    drafts: [{ id: "rec-empty-333", title: "Vuoto", path: "", content: "", updated: 5 }],
+  });
+  t.after(() => app.close());
+  await app.flush();
+
+  app.click("btnDraftRecover");
+  await app.flush();
+  await app.flush();
+  assert.equal(app.value(), "");
+  assert.equal(app.beforeUnloadBlocked(), true, "the empty recovered buffer is still unsaved");
+
+  await app.advance(10000);
+  assert.equal(draftDeletes(app).length, 0, "the debounce does not delete the adopted draft");
+  assert.ok(app.draftsStore["rec-empty-333"], "the draft is still on the server");
+
+  app.confirmAnswers.push(true);
+  app.document.querySelectorAll(".doc-tab-close")[1].click();
+  await app.flush();
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, "rec-empty-333");
+});
+
+test("saving a recovered tab deletes the draft it adopted", async (t) => {
+  const app = await createApp({
+    drafts: [{ id: "rec-saved-444", title: "Salvare", path: "", content: "da salvare", updated: 7 }],
+  });
+  t.after(() => app.close());
+  await app.flush();
+
+  app.click("btnDraftRecover");
+  await app.flush();
+  await app.flush();
+  assert.equal(draftDeletes(app).length, 0);
+
+  app.click("docTitleBtn");
+  await app.flush();
+  const input = app.document.getElementById("fsFileNameInput");
+  input.value = "recuperato.md";
+  input.dispatchEvent(new app.win.Event("input", { bubbles: true }));
+  app.click("btnFsConfirm");
+  await app.flush();
+  await app.flush();
+
+  assert.equal(app.pathLabel(), "/docs/recuperato.md");
+  assert.equal(app.beforeUnloadBlocked(), false);
+  assert.equal(draftDeletes(app).length, 1);
+  assert.equal(draftDeletes(app)[0].query.id, "rec-saved-444");
+  assert.equal(app.draftsStore["rec-saved-444"], undefined);
 });
 
 test("ignoring the recovery offer deletes the stray drafts", async (t) => {

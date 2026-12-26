@@ -53,6 +53,12 @@ func historyRealPath(abs string) string {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		return resolved
 	}
+	return historyPathAfterReplacement(abs)
+}
+
+// historyPathAfterReplacement resolves the parent but not the final entry,
+// because atomicWrite replaces that entry (including a symlink) with a file.
+func historyPathAfterReplacement(abs string) string {
 	dir := filepath.Dir(abs)
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		return filepath.Join(resolved, filepath.Base(abs))
@@ -359,11 +365,31 @@ func newestHistoryEntry(realPath string) (historyEntry, bool) {
 // maybeSnapshotBeforeSave captures the on-disk state that a save is about to
 // replace when it is not already the newest snapshot: this preserves the
 // initial state of a file and any external modification. Best-effort.
-func maybeSnapshotBeforeSave(writePath string, snap diskSnapshot) {
+func maybeSnapshotBeforeSave(writePath string, snap diskSnapshot, nextRevision string) {
 	if !snap.Exists {
 		return
 	}
 	realPath := historyRealPath(writePath)
+	entries, err := listHistoryEntries(historyDirFor(realPath))
+	if err != nil {
+		log.Printf("rigo history: list before save failed for %s: %v", realPath, err)
+	} else if len(entries) > 0 && entries[0].Prefix != revisionPrefix12(snap.Revision) {
+		for _, entry := range entries {
+			if entry.Prefix == revisionPrefix12(nextRevision) {
+				// Returning to an older snapshot would otherwise discard the
+				// throttled intermediate content written by this process.
+				now := historyNowFunc()
+				if _, _, err := writeHistorySnapshot(realPath, snap.Content, snap.Revision, now); err != nil {
+					log.Printf("rigo history: snapshot before return failed for %s: %v", realPath, err)
+					return
+				}
+				if err := pruneHistoryDir(historyDirFor(realPath), now); err != nil {
+					log.Printf("rigo history: prune failed for %s: %v", realPath, err)
+				}
+				return
+			}
+		}
+	}
 	// The disk still holds what this process wrote last: it is not an
 	// external change but a throttled autosave, and capturing it here would
 	// turn every autosave into a snapshot (the throttle would never apply).
@@ -378,6 +404,25 @@ func maybeSnapshotBeforeSave(writePath string, snap diskSnapshot) {
 	now := historyNowFunc()
 	if _, _, err := writeHistorySnapshot(realPath, snap.Content, snap.Revision, now); err != nil {
 		log.Printf("rigo history: snapshot before save failed for %s: %v", realPath, err)
+		return
+	}
+	if err := pruneHistoryDir(historyDirFor(realPath), now); err != nil {
+		log.Printf("rigo history: prune failed for %s: %v", realPath, err)
+	}
+}
+
+// snapshotReplacedDestination preserves content that atomicWrite is about to
+// replace. It intentionally ignores the autosave throttle and last-written map.
+func snapshotReplacedDestination(path string) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("rigo history: read overwritten destination failed for %s: %v", path, err)
+		return
+	}
+	realPath := historyPathAfterReplacement(path)
+	now := historyNowFunc()
+	if _, _, err := writeHistorySnapshot(realPath, content, contentRevision(content), now); err != nil {
+		log.Printf("rigo history: snapshot overwritten destination failed for %s: %v", realPath, err)
 		return
 	}
 	if err := pruneHistoryDir(historyDirFor(realPath), now); err != nil {

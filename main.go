@@ -1098,11 +1098,20 @@ func removeSourceEntry(oldAbs, newAbs string) (bool, error) {
 	if oldAbs == "" || oldAbs == newAbs {
 		return true, nil
 	}
-	if _, err := os.Stat(oldAbs); err != nil {
+	oldInfo, err := os.Lstat(oldAbs)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return true, nil
 		}
 		return false, err
+	}
+	if newInfo, err := os.Lstat(newAbs); err == nil && os.SameFile(oldInfo, newInfo) {
+		if filepath.Base(oldAbs) != filepath.Base(newAbs) && strings.EqualFold(filepath.Base(oldAbs), filepath.Base(newAbs)) {
+			if err := os.Rename(oldAbs, newAbs); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	}
 	if err := os.Remove(oldAbs); err != nil {
 		return false, err
@@ -1937,7 +1946,7 @@ func setupMux() *http.ServeMux {
 		// Version history (best-effort, never fails the save): capture the
 		// on-disk state about to be replaced when it is not already the
 		// newest snapshot (initial state / external changes).
-		maybeSnapshotBeforeSave(writePath, snap)
+		maybeSnapshotBeforeSave(writePath, snap, contentRevision([]byte(req.Content)))
 
 		// Atomic write. A permission/read-only-filesystem error discovered here is
 		// still a refusal (never a success): 403 write_forbidden, distinct from a
@@ -2297,7 +2306,21 @@ func setupMux() *http.ServeMux {
 		var histOldReal, histNewReal string
 		if oldAbs != "" && oldAbs != newAbs && !copySource {
 			histOldReal = historyRealPath(oldAbs)
-			histNewReal = historyRealPath(newAbs)
+			histNewReal = historyPathAfterReplacement(newAbs)
+		}
+
+		if oldAbs != newAbs {
+			if destInfo, err := os.Lstat(newAbs); err == nil && !destInfo.IsDir() {
+				sameSourceEntry := false
+				if oldAbs != "" {
+					if sourceInfo, sourceErr := os.Lstat(oldAbs); sourceErr == nil {
+						sameSourceEntry = os.SameFile(sourceInfo, destInfo)
+					}
+				}
+				if !sameSourceEntry {
+					snapshotReplacedDestination(newAbs)
+				}
+			}
 		}
 
 		if err := atomicWrite(newAbs, []byte(req.Content)); err != nil {

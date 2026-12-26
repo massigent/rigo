@@ -725,9 +725,9 @@
         }
       }
       // Never over the original file: every recovered draft opens untitled.
-      openUntitledWithContent(content, title ? `Bozza recuperata \u2013 ${title}` : "Bozza recuperata");
-      // The old draft is gone; the new tab carries its own draftId.
-      deleteDraft(summary.id);
+      // The new tab adopts the old draft id and is never deleted here: the
+      // draft is removed only when the tab is saved or closed.
+      openUntitledWithContent(content, title ? `Bozza recuperata \u2013 ${title}` : "Bozza recuperata", summary.id);
     }
   }
 
@@ -741,11 +741,18 @@
   // Open foreign content (a recovered draft, a history version) in a new
   // untitled tab. The buffer is dirty until the user saves it somewhere:
   // typed/recovered content is exactly what must not be lost silently.
-  function openUntitledWithContent(content, label) {
+  // A recovered draft passes its server id as `adoptDraftId`: the tab adopts
+  // that draft (it overwrites it on the next send) and it is dirty even when
+  // empty, so no clean-path call deletes the draft while it is unsaved.
+  function openUntitledWithContent(content, label, adoptDraftId) {
     state.openSeq += 1;
     const id = nextDocId++;
     const entry = newDocEntry();
     entry.recoveredLabel = label || "";
+    if (adoptDraftId) {
+      entry.draftId = adoptDraftId;
+      entry.draftOnServer = true;
+    }
     docStore.set(id, entry);
     tabOrder.push(id);
     snapshotActiveDoc();
@@ -763,7 +770,7 @@
     updateDocTitle();
     updateAllNow();
     renderDocTabs();
-    if (editor.value !== "") {
+    if (editor.value !== "" || adoptDraftId) {
       markDirty();
     } else {
       markBufferClean(true, "\u25CF Salvato");

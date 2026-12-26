@@ -1,9 +1,10 @@
 // Rigo — Live Preview & Interactive Markdown Engine (code & math aware)
 
 class LivePreviewEngine {
-  constructor(editor, container) {
+  constructor(editor, container, options = {}) {
     this.editor = editor;
     this.container = container;
+    this.rewriteLocalImages = options.rewriteLocalImages !== false;
     this.baseDir = "";
     this.readOnly = false; // set by app.js: task checkboxes must not edit a protected document
     this.onLocalLink = null; // set by app.js: opens a linked .md inside the app
@@ -774,6 +775,7 @@ class LivePreviewEngine {
         img.setAttribute("loading", "lazy");
         return;
       }
+      if (!this.rewriteLocalImages) return;
       let abs = this.resolvePath(raw);
       if (typeof apiUrl !== "function") return;
       // Force the image through the backend so relative paths resolve against

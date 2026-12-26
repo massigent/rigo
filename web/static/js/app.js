@@ -3556,12 +3556,48 @@ menu in alto a destra.*
   }
 
   function exportStandaloneHtml() {
-    // Render first: in raw mode the preview pane is empty (empty export bug).
-    window.livePreview.render(editor.value);
+    // Use an independent renderer so exporting cannot invalidate live task bindings.
+    const exportContainer = document.createElement("div");
+    const exportPreview = new LivePreviewEngine(null, exportContainer, { rewriteLocalImages: false });
+    try {
+      exportPreview.render(editor.value);
+    } finally {
+      // initMarked registers renderer callbacks globally; restore the live instance's callbacks.
+      window.livePreview.initMarked();
+    }
 
-    // Work on a copy: the live DOM carries the per-block "Copy" buttons.
-    const clone = previewContent.cloneNode(true);
+    const clone = exportContainer;
     clone.querySelectorAll(".btn-copy-code").forEach((b) => b.remove());
+    const documentPath = typeof window.tcCurrentDocumentPath === "function"
+      ? window.tcCurrentDocumentPath() : "";
+    clone.querySelectorAll("img").forEach((img) => {
+      const src = img.getAttribute("src") || "";
+      if (/^(?:data:|blob:|https?:)/i.test(src)) return;
+      let path = src;
+      if (/^file:/i.test(src)) {
+        try { path = new URL(src).pathname; } catch (_) { return; }
+      }
+      path = path.split("/").map((part) => {
+        try { return decodeURIComponent(part); } catch (_) { return part; }
+      }).join("/").replaceAll("\\", "/");
+      if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
+      if (/^(?:[a-zA-Z]:\/|\\\\|\/)/.test(path)) {
+        const docDir = String(documentPath).replaceAll("\\", "/").replace(/\/[^/]*$/, "");
+        const drivePath = /^[a-zA-Z]:\//.test(path);
+        const driveDir = /^[a-zA-Z]:\//.test(docDir);
+        const prefix = docDir && drivePath === driveDir ? docDir.replace(/\/$/, "") + "/" : "";
+        const relative = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path.split("/").pop();
+        img.setAttribute("src", relative.split("/").map(encodeURIComponent).join("/"));
+      }
+    });
+    clone.querySelectorAll("img").forEach((img) => {
+      img.classList.remove("img-missing");
+      img.removeAttribute("loading");
+      if (/Immagine remota non caricata/.test(img.getAttribute("title") || "")) {
+        img.removeAttribute("title");
+      }
+    });
+    clone.querySelectorAll('[id^="tc-task-"]').forEach((el) => el.removeAttribute("id"));
     const rendered = clone.innerHTML || "<p>(documento vuoto)</p>";
     const title = escapeHtml(baseName(state.currentPath).replace(/\.md$/i, "") || "Document");
     const standalone = `<!DOCTYPE html>

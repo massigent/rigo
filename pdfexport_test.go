@@ -200,6 +200,30 @@ func TestParseMarkdownBlocks(t *testing.T) {
 	}
 }
 
+func TestParseMarkdownPreservesUnrecognizedLines(t *testing.T) {
+	src := "#tag\n#hashtag in mezzo al paragrafo\n#\n#######x\n- \n# \n\n  # Titolo\n\n| a |\n\nTesto inizio\n| d |\nTesto fine\n\nTesto prima\n| b |\n| --- |\n| c |\n"
+	blocks := parseMarkdown(src)
+	want := []mdBlock{
+		{kind: mdPara, text: "#tag #hashtag in mezzo al paragrafo # #######x"},
+		{kind: mdPara, text: "-"},
+		{kind: mdPara, text: "#"},
+		{kind: mdHeading, level: 1, text: "Titolo"},
+		{kind: mdPara, text: "| a |"},
+		{kind: mdPara, text: "Testo inizio | d | Testo fine"},
+		{kind: mdPara, text: "Testo prima"},
+		{kind: mdTable, rows: [][]string{{"b"}, {"c"}}},
+	}
+	if len(blocks) != len(want) {
+		t.Fatalf("got %d blocks (%+v), want %d (%+v)", len(blocks), blocks, len(want), want)
+	}
+	for i := range want {
+		if blocks[i].kind != want[i].kind || blocks[i].level != want[i].level ||
+			blocks[i].text != want[i].text || fmt.Sprint(blocks[i].rows) != fmt.Sprint(want[i].rows) {
+			t.Errorf("block %d = %+v, want %+v", i, blocks[i], want[i])
+		}
+	}
+}
+
 func TestExportPdfEndpoint(t *testing.T) {
 	appToken = "test-token-pdf"
 	handler := newHTTPHandler(setupMux(), newLoopbackBoundary(8080))

@@ -590,7 +590,7 @@ type mdBlock struct {
 }
 
 var (
-	reHeading   = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
+	reHeading   = regexp.MustCompile(`^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$`)
 	reHR        = regexp.MustCompile(`^\s{0,3}((-\s*){3,}|(\*\s*){3,}|(_\s*){3,})$`)
 	reULItem    = regexp.MustCompile(`^(\s*)([-*+])\s+(.*)$`)
 	reOLItem    = regexp.MustCompile(`^(\s*)(\d+)[.)]\s+(.*)$`)
@@ -745,15 +745,18 @@ func parseMarkdown(src string) []mdBlock {
 		var para []string
 		for i < len(lines) {
 			t := strings.TrimSpace(lines[i])
-			if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, ">") ||
+			if t == "" || reHeading.MatchString(lines[i]) || strings.HasPrefix(t, ">") ||
 				reFenceOpen.MatchString(lines[i]) || reULItem.MatchString(lines[i]) || reOLItem.MatchString(lines[i]) ||
-				reHR.MatchString(lines[i]) || isTableLine(lines[i]) {
+				reHR.MatchString(lines[i]) || (isTableLine(lines[i]) && i+1 < len(lines) &&
+				isTableLine(lines[i+1]) && isTableSeparator(lines[i+1])) {
 				break
 			}
 			para = append(para, t)
 			i++
 		}
 		if len(para) == 0 {
+			// A block marker may match after trailing-space trimming; preserve it.
+			blocks = append(blocks, mdBlock{kind: mdPara, text: strings.TrimSpace(lines[i])})
 			i++
 			continue
 		}

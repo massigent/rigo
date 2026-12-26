@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,6 +142,69 @@ func TestRenameHardLinksAreDistinctEntries(t *testing.T) {
 	}
 	if got, err := os.ReadFile(newPath); err != nil || string(got) != "after" {
 		t.Fatalf("destination=%q err=%v", got, err)
+	}
+}
+
+func TestMoveHistoryDirMergePartialFailureKeepsOldDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on windows")
+	}
+	histTestSetup(t)
+	oldReal := filepath.Join(t.TempDir(), "old.md")
+	newReal := filepath.Join(t.TempDir(), "new.md")
+	oldDir, newDir := historyDirFor(oldReal), historyDirFor(newReal)
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "copy.md"), []byte("copy me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uncopied := filepath.Join(oldDir, "dangling.md")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing-target"), uncopied); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	moveHistoryDir(oldReal, newReal)
+
+	if _, err := os.Lstat(oldDir); err != nil {
+		t.Fatalf("old history dir was removed after a partial merge: %v", err)
+	}
+	if _, err := os.Lstat(uncopied); err != nil {
+		t.Fatalf("uncopied history entry was removed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newDir, "copy.md")); err != nil || string(got) != "copy me" {
+		t.Fatalf("copied history entry=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newDir, "meta.json")); err != nil || !strings.Contains(string(got), newReal) {
+		t.Fatalf("updated metadata=%q err=%v", got, err)
+	}
+}
+
+func TestMoveHistoryDirMergeSuccessRemovesOldDir(t *testing.T) {
+	histTestSetup(t)
+	oldReal := filepath.Join(t.TempDir(), "old.md")
+	newReal := filepath.Join(t.TempDir(), "new.md")
+	oldDir, newDir := historyDirFor(oldReal), historyDirFor(newReal)
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "snapshot.md"), []byte("snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	moveHistoryDir(oldReal, newReal)
+
+	if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("old history dir remains after successful merge: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(newDir, "snapshot.md")); err != nil || string(got) != "snapshot" {
+		t.Fatalf("merged history entry=%q err=%v", got, err)
 	}
 }
 

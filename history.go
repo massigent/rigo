@@ -489,6 +489,7 @@ func moveHistoryDir(oldReal, newReal string) {
 			log.Printf("rigo history: move %s -> %s: %v", oldDir, newDir, err)
 			return
 		}
+		mergeFailed := false
 		for _, de := range des {
 			if de.IsDir() {
 				continue
@@ -497,12 +498,25 @@ func moveHistoryDir(oldReal, newReal string) {
 			dst := filepath.Join(newDir, de.Name())
 			if _, err := os.Stat(dst); err == nil {
 				continue
+			} else if !os.IsNotExist(err) {
+				log.Printf("rigo history: check merge destination %s: %v", dst, err)
+				mergeFailed = true
+				continue
 			}
-			if data, err := os.ReadFile(src); err == nil {
-				_ = atomicWrite0600(dst, data)
+			data, err := os.ReadFile(src)
+			if err != nil {
+				log.Printf("rigo history: read merge source %s: %v", src, err)
+				mergeFailed = true
+				continue
+			}
+			if err := atomicWrite0600(dst, data); err != nil {
+				log.Printf("rigo history: write merge destination %s: %v", dst, err)
+				mergeFailed = true
 			}
 		}
-		_ = os.RemoveAll(oldDir)
+		if !mergeFailed {
+			_ = os.RemoveAll(oldDir)
+		}
 	}
 	// The moved/merged history now belongs to the new path.
 	meta, _ := json.Marshal(historyMeta{Path: newReal})

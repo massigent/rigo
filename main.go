@@ -299,20 +299,39 @@ func checkToken(r *http.Request) bool {
 // Rejections are always 403 (malformed authority included, so the response does
 // not distinguish "malformed" from "not allowed"), carry the security headers
 // because the boundary runs inside securityHeaders, and never expose document
-// content, the UI token or the control secret.
+// content, the UI token or the control secret. The peer check also ensures the
+// connecting process runs as Rigo's user before any handler (including /api/init).
 type httpBoundary struct {
-	port   int
-	scheme string
-	hosts  []string
+	port       int
+	scheme     string
+	hosts      []string
+	verifyPeer func(*http.Request) bool
+}
+
+type peerConnectionCacheKey struct{}
+
+type peerConnectionCache struct {
+	mu           sync.Mutex
+	positiveUser bool
+}
+
+func peerConnectionContext(ctx context.Context, _ net.Conn) context.Context {
+	return context.WithValue(ctx, peerConnectionCacheKey{}, &peerConnectionCache{})
+}
+
+func cachedPeerConnection(r *http.Request) *peerConnectionCache {
+	cache, _ := r.Context().Value(peerConnectionCacheKey{}).(*peerConnectionCache)
+	return cache
 }
 
 // newLoopbackBoundary fixes the allowed authorities for one listener. The slice
 // is never mutated after construction, so the policy cannot change at runtime.
 func newLoopbackBoundary(port int) *httpBoundary {
 	return &httpBoundary{
-		port:   port,
-		scheme: "http",
-		hosts:  []string{"127.0.0.1", "localhost"},
+		port:       port,
+		scheme:     "http",
+		hosts:      []string{"127.0.0.1", "localhost"},
+		verifyPeer: peerProcessAllowed,
 	}
 }
 
@@ -440,9 +459,9 @@ func (b *httpBoundary) originAllowed(reqHost, origin string) bool {
 	return b.effectivePort(originPort, originHasPort) == b.effectivePort(reqPort, reqHasPort)
 }
 
-// localBoundaryMiddleware applies the policy before any handler can read the
-// request or mutate state. The Origin header is checked only when present, and
-// only after the Host has been accepted.
+// localBoundaryMiddleware applies Host, Origin, and same-user peer policy before
+// any handler can read the request or mutate state. The Origin header is checked
+// only when present, and only after the Host has been accepted.
 func localBoundaryMiddleware(b *httpBoundary, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if b == nil || !b.hostAllowed(r.Host) {
@@ -454,6 +473,10 @@ func localBoundaryMiddleware(b *httpBoundary, next http.Handler) http.Handler {
 				http.Error(w, "forbidden: origin not allowed", http.StatusForbidden)
 				return
 			}
+		}
+		if b.verifyPeer != nil && !b.verifyPeer(r) {
+			http.Error(w, "forbidden: peer user not allowed", http.StatusForbidden)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -2621,8 +2644,8 @@ func main() {
 
 	if !*noBrowserFlag {
 		// No token in the URL: it would be readable by other local users through
-		// /proc/<pid>/cmdline. The page gets the token from /api/init, which is
-		// served same-origin behind the Host/Origin boundary.
+		// /proc/<pid>/cmdline. The /api/init handshake is protected by Host/Origin
+		// policy and by verifying the connecting process belongs to this user.
 		go openDesktopWindow(appURL, *appFlag)
 	}
 
@@ -2630,6 +2653,7 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		ConnContext:       peerConnectionContext,
 	}
 
 	stopChan := make(chan os.Signal, 1)

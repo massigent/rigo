@@ -99,7 +99,8 @@ Properties of the automation, learned the hard way:
   UI token is delivered by the `/api/init` handshake — also in its 503 error
   body — and travels on fetches as the `X-Rigo-Token` header; the query
   form is only for `EventSource` and `<img>`. Do not reintroduce the token in
-  the launched browser URL (it was readable via `/proc/<pid>/cmdline`).
+  the launched browser URL (it was readable via `/proc/<pid>/cmdline`). The
+  peer check in `peer_*.go` also requires the client process to run as Rigo's user.
 - **Document-session protocol** (`web/static/js/app.js`): `docSession`,
   `writeChain`, `writeEpoch`, `captureContext`/`unchangedSince`. Any async
   response is applied only if the document on screen is still the one it was

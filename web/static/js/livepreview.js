@@ -779,7 +779,11 @@ class LivePreviewEngine {
       // Force the image through the backend so relative paths resolve against
       // the document folder and never against the app root.
       if (!/^([a-zA-Z]:[\\/]|\/)/.test(abs)) return;
-      img.setAttribute("src", apiUrl("/api/asset?path=" + encodeURIComponent(abs)));
+      const documentPath = typeof window.tcCurrentDocumentPath === "function"
+        ? window.tcCurrentDocumentPath() : "";
+      const query = "/api/asset?path=" + encodeURIComponent(abs)
+        + (documentPath ? "&document=" + encodeURIComponent(documentPath) : "");
+      img.setAttribute("src", apiUrl(query));
       img.setAttribute("loading", "lazy");
       img.addEventListener("error", () => img.classList.add("img-missing"), { once: true });
     });

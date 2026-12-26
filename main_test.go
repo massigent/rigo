@@ -481,6 +481,10 @@ func TestPathWithin(t *testing.T) {
 func TestAssetEndpointConfinedToDocumentFolder(t *testing.T) {
 	appToken = "test-token-asset"
 	docDir := t.TempDir()
+	doc := filepath.Join(docDir, "note.md")
+	if err := os.WriteFile(doc, []byte("# note"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	inside := filepath.Join(docDir, "ok.png")
 	if err := os.WriteFile(inside, []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
@@ -502,8 +506,17 @@ func TestAssetEndpointConfinedToDocumentFolder(t *testing.T) {
 	}()
 
 	handler := newHTTPHandler(setupMux(), newLoopbackBoundary(8080))
+	openReq := httptest.NewRequest("GET", "/api/file?path="+urlQueryEscape(doc), nil)
+	openReq.Host = "127.0.0.1:8080"
+	openReq.Header.Set("X-Rigo-Token", "test-token-asset")
+	openRec := httptest.NewRecorder()
+	handler.ServeHTTP(openRec, openReq)
+	if openRec.Code != http.StatusOK {
+		t.Fatalf("expected document open to succeed, got %d", openRec.Code)
+	}
 	get := func(p string) int {
-		req := httptest.NewRequest("GET", "/api/asset?path="+urlQueryEscape(p), nil)
+		query := "path=" + urlQueryEscape(p) + "&document=" + urlQueryEscape(doc)
+		req := httptest.NewRequest("GET", "/api/asset?"+query, nil)
 		req.Host = "127.0.0.1:8080"
 		req.Header.Set("X-Rigo-Token", "test-token-asset")
 		rec := httptest.NewRecorder()
@@ -520,6 +533,92 @@ func TestAssetEndpointConfinedToDocumentFolder(t *testing.T) {
 	if code := get("../" + filepath.Base(outside)); code != http.StatusForbidden {
 		t.Fatalf("expected 403 for a traversal attempt, got %d", code)
 	}
+}
+
+func TestAssetEndpointRejectsUnopenedDocument(t *testing.T) {
+	appToken = "test-token-unopened-asset"
+	docDir := t.TempDir()
+	doc := filepath.Join(docDir, "a.md")
+	if err := os.WriteFile(doc, []byte("# A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(docDir, "image.png")
+	if err := os.WriteFile(image, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	activeFileMu.Lock()
+	activeDir = docDir
+	activeFileMu.Unlock()
+
+	handler := newHTTPHandler(setupMux(), newLoopbackBoundary(8080))
+	request := func(document string) int {
+		query := "path=" + urlQueryEscape(image) + "&document=" + urlQueryEscape(document)
+		req := httptest.NewRequest("GET", "/api/asset?"+query, nil)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("X-Rigo-Token", "test-token-unopened-asset")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := request(doc); code != http.StatusForbidden {
+		t.Fatalf("unopened documents must not authorize assets, got %d", code)
+	}
+	if code := request(filepath.Join(t.TempDir(), "other.md")); code != http.StatusForbidden {
+		t.Fatalf("an arbitrary document path must not authorize assets, got %d", code)
+	}
+	if code := assetRequestCode(t, handler, "path="+urlQueryEscape(image)); code != http.StatusOK {
+		t.Fatalf("an absent document parameter must retain the active-directory fallback, got %d", code)
+	}
+	if code := assetRequestCode(t, handler, "path="+urlQueryEscape(image)+"&document="); code != http.StatusForbidden {
+		t.Fatalf("a present empty document parameter must be rejected, got %d", code)
+	}
+}
+
+func TestAssetEndpointUsesEachOpenedDocumentsDirectory(t *testing.T) {
+	appToken = "test-token-multi-document-asset"
+	firstDir := t.TempDir()
+	secondDir := t.TempDir()
+	firstDoc := filepath.Join(firstDir, "first.md")
+	secondDoc := filepath.Join(secondDir, "second.md")
+	firstImage := filepath.Join(firstDir, "image.png")
+	secondImage := filepath.Join(secondDir, "image.png")
+	for path, content := range map[string]string{
+		firstDoc: "# first", secondDoc: "# second", firstImage: "first image", secondImage: "second image",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := newHTTPHandler(setupMux(), newLoopbackBoundary(8080))
+	open := func(path string) {
+		req := httptest.NewRequest("GET", "/api/file?path="+urlQueryEscape(path), nil)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("X-Rigo-Token", appToken)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("opening %s failed: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	open(firstDoc)
+	open(secondDoc)
+
+	if code := assetRequestCode(t, handler, "path="+urlQueryEscape(firstImage)+"&document="+urlQueryEscape(firstDoc)); code != http.StatusOK {
+		t.Fatalf("first document image should remain available after opening the second document, got %d", code)
+	}
+	if code := assetRequestCode(t, handler, "path="+urlQueryEscape(secondImage)+"&document="+urlQueryEscape(firstDoc)); code != http.StatusForbidden {
+		t.Fatalf("first document must not read the second document folder, got %d", code)
+	}
+}
+
+func assetRequestCode(t *testing.T, handler http.Handler, query string) int {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/asset?"+query, nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("X-Rigo-Token", appToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code
 }
 
 func urlQueryEscape(p string) string {

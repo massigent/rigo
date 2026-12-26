@@ -1038,6 +1038,7 @@
   // Exposed for the preview engine (local images need the tokenised URL:
   // <img> cannot set headers, unlike every fetch call).
   window.tcApiUrl = apiUrl;
+  window.tcCurrentDocumentPath = () => state.currentPath;
 
   function escapeHtml(s) {
     return String(s == null ? "" : s)

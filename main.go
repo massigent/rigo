@@ -34,20 +34,22 @@ import (
 var embeddedWebFS embed.FS
 
 var (
-	version          = "1.3.0"
-	activeFileMu     sync.RWMutex
-	activePath       string
-	activeDir        string
-	appToken         string
-	recentsPath      string
-	recentsMu        sync.Mutex
-	recentsList      []string
-	recentsPersisted bool
-	controlToken     string
-	events           = newEventHub()
-	primaryPort      int
-	appMode          = true
-	noBrowser        = false
+	version           = "1.3.0"
+	activeFileMu      sync.RWMutex
+	activePath        string
+	activeDir         string
+	openedAssetDocs   = make(map[string]struct{})
+	openedAssetDocsMu sync.RWMutex
+	appToken          string
+	recentsPath       string
+	recentsMu         sync.Mutex
+	recentsList       []string
+	recentsPersisted  bool
+	controlToken      string
+	events            = newEventHub()
+	primaryPort       int
+	appMode           = true
+	noBrowser         = false
 
 	idleShutdownTimer *time.Timer
 	idleShutdownMu    sync.Mutex
@@ -1201,6 +1203,36 @@ func resolveForCompare(p string) string {
 	return p
 }
 
+// registerAssetDocument records a document path that this server instance has
+// opened or successfully written, so an asset request cannot choose an arbitrary
+// directory as its confinement root.
+func registerAssetDocument(path string) {
+	if path == "" {
+		return
+	}
+	abs, err := cleanAbs(path)
+	if err != nil || !isSafeMarkdownPath(abs) {
+		return
+	}
+	openedAssetDocsMu.Lock()
+	openedAssetDocs[abs] = struct{}{}
+	openedAssetDocsMu.Unlock()
+}
+
+func assetDocumentDirectory(path string) (string, bool) {
+	abs, err := cleanAbs(path)
+	if err != nil || !isSafeMarkdownPath(abs) {
+		return "", false
+	}
+	openedAssetDocsMu.RLock()
+	_, ok := openedAssetDocs[abs]
+	openedAssetDocsMu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	return filepath.Dir(abs), true
+}
+
 // pathWithin reports whether target lives inside base (both cleaned, and
 // resolved through symlinks when they exist). It is what keeps /api/asset from
 // serving any picture on the disk, which is what the endpoint always promised.
@@ -1748,6 +1780,7 @@ func setupMux() *http.ServeMux {
 				return
 			}
 			snap = loaded
+			registerAssetDocument(curPath)
 		}
 
 		recentsMu.Lock()
@@ -1813,6 +1846,7 @@ func setupMux() *http.ServeMux {
 		activePath = cleanPath
 		activeDir = filepath.Dir(cleanPath)
 		activeFileMu.Unlock()
+		registerAssetDocument(cleanPath)
 		addRecent(cleanPath)
 
 		readOnly, reason := writeProtection(cleanPath, snap)
@@ -1996,6 +2030,7 @@ func setupMux() *http.ServeMux {
 		activePath = cleanPath
 		activeDir = filepath.Dir(cleanPath)
 		activeFileMu.Unlock()
+		registerAssetDocument(cleanPath)
 		addRecent(cleanPath)
 
 		writeJSON(w, http.StatusOK, SaveResponse{
@@ -2387,6 +2422,7 @@ func setupMux() *http.ServeMux {
 		activePath = newAbs
 		activeDir = filepath.Dir(newAbs)
 		activeFileMu.Unlock()
+		registerAssetDocument(newAbs)
 		addRecent(newAbs)
 
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -2438,10 +2474,19 @@ func setupMux() *http.ServeMux {
 			http.Error(w, "missing path", http.StatusBadRequest)
 			return
 		}
-
-		activeFileMu.RLock()
-		baseDir := activeDir
-		activeFileMu.RUnlock()
+		baseDir := ""
+		if _, present := r.URL.Query()["document"]; present {
+			var ok bool
+			baseDir, ok = assetDocumentDirectory(r.URL.Query().Get("document"))
+			if !ok {
+				http.Error(w, "forbidden: document is not open", http.StatusForbidden)
+				return
+			}
+		} else {
+			activeFileMu.RLock()
+			baseDir = activeDir
+			activeFileMu.RUnlock()
+		}
 
 		target := rawPath
 		if !filepath.IsAbs(target) {

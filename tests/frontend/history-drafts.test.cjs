@@ -77,6 +77,123 @@ test("an untitled draft is sent once after the debounce and not resent unchanged
   assert.equal(draftPuts(app)[1].body.id, sent.id, "the tab keeps its stable draft id");
 });
 
+test("continuous typing sends a draft by the ten-second maximum", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+
+  app.type("a");
+  for (let second = 1; second <= 9; second++) {
+    await app.advance(1000);
+    app.append("a");
+  }
+  assert.equal(draftPuts(app).length, 0);
+  await app.advance(1000);
+  assert.equal(draftPuts(app).length, 1, "continuous input cannot postpone the first send past ten seconds");
+
+  for (let second = 0; second < 10; second++) {
+    await app.advance(1000);
+    app.append("a");
+  }
+  await app.advance(1000);
+  assert.equal(draftPuts(app).length, 2, "continuous input keeps sending at the maximum interval");
+});
+
+test("a failed draft PUT retries without another edit", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+  let attempts = 0;
+  app.routes["PUT /api/draft"] = (call) => {
+    attempts++;
+    if (attempts === 1) return Promise.reject(new Error("offline"));
+    if (attempts === 2) return jsonResponse({ success: false }, 503);
+    app.draftsStore[call.body.id] = call.body;
+    return jsonResponse({ success: true });
+  };
+
+  app.type("retry me");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 2, "network failure retries on its own");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 3, "non-ok response also retries on its own");
+  assert.equal(Object.values(app.draftsStore)[0].content, "retry me");
+});
+
+test("closing a tab cancels its pending draft retry", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+  app.routes["PUT /api/draft"] = () => jsonResponse({ success: false }, 503);
+
+  app.type("close me");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+  app.confirmAnswers.push(true);
+  app.document.querySelector(".doc-tab-close").click();
+  await app.flush();
+  await app.advance(6000);
+  assert.equal(draftPuts(app).length, 1, "a closed tab is never retried");
+});
+
+test("a late failed draft PUT does not invalidate a newer successful send", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+  const pending = deferRoute(app, "PUT /api/draft");
+
+  app.type("older");
+  await app.advance(3000);
+  app.type("newer");
+  await app.advance(3000);
+  assert.equal(pending.count, 2);
+
+  pending.at(1).resolve(jsonResponse({ success: true }));
+  await app.flush();
+  pending.at(0).resolve(jsonResponse({ success: false }, 503));
+  await app.flush();
+  await app.advance(6000);
+  assert.equal(pending.count, 2, "the old failure cannot schedule a retry over the newer success");
+});
+
+test("returning to the last confirmed content sends it after a newer PUT starts", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+
+  app.type("content A");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+
+  const pending = deferRoute(app, "PUT /api/draft");
+  app.type("content B");
+  await app.advance(3000);
+  assert.equal(pending.count, 1);
+
+  app.type("content A");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 3, "content A is resent while B remains in flight");
+  assert.equal(draftPuts(app)[2].body.content, "content A");
+
+  pending.at(0).resolve(jsonResponse({ success: true }));
+  await app.flush();
+});
+
+test("saving during an in-flight draft PUT deletes the draft immediately", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  const pending = deferRoute(app, "PUT /api/draft");
+
+  app.append(" draft");
+  app.files["/docs/a.md"] = { content: "external", mod_time: 9000 };
+  await app.advance(3000);
+  assert.equal(pending.count, 1);
+  app.files["/docs/a.md"] = { content: "alpha", mod_time: 1000 };
+  app.ctrlS();
+  await app.flush();
+  assert.equal(draftDeletes(app).length, 1, "clear sends DELETE without waiting for the draft PUT");
+
+  pending.at(0).resolve(jsonResponse({ success: true }));
+  await app.flush();
+});
+
 test("a conflicted titled buffer drafts its path, and a successful save deletes the draft", async (t) => {
   const app = await createApp();
   t.after(() => app.close());

@@ -554,6 +554,7 @@
     // send and delete the copy already on the server.
     clearTimeout(draftTimers.get(id));
     draftTimers.delete(id);
+    draftFirstChangedAt.delete(id);
     if (doc.draftOnServer) {
       doc.draftOnServer = false;
       doc.lastDraftSent = null;
@@ -596,6 +597,7 @@
   // separate from the document-session protocol: it never touches state,
   // dirty flags or the save status, and every failure is ignored.
   const draftTimers = new Map(); // docId -> timeout handle
+  const draftFirstChangedAt = new Map(); // docId -> start of the current unsent edit window
   let pendingRecoveryDrafts = [];
 
   function draftTitleFor(path, content) {
@@ -615,11 +617,15 @@
 
   function scheduleDraft(docId) {
     if (!docId || !docStore.get(docId)) return;
+    if (!draftFirstChangedAt.has(docId)) draftFirstChangedAt.set(docId, Date.now());
     clearTimeout(draftTimers.get(docId));
+    const elapsed = Date.now() - draftFirstChangedAt.get(docId);
+    const delay = Math.min(3000, Math.max(0, 10000 - elapsed));
     const handle = setTimeout(() => {
       draftTimers.delete(docId);
+      draftFirstChangedAt.delete(docId);
       sendDraftForDoc(docId);
-    }, 3000);
+    }, delay);
     draftTimers.set(docId, handle);
   }
 
@@ -647,14 +653,23 @@
     if (doc.lastDraftSent === key) return;
     doc.lastDraftSent = key;
     doc.draftOnServer = true;
+    const retryIfCurrent = () => {
+      const current = docStore.get(docId);
+      if (!current || current.lastDraftSent !== key) return;
+      current.lastDraftSent = null;
+      scheduleDraft(docId);
+    };
     try {
-      const p = fetch("/api/draft", {
+      Promise.resolve(fetch("/api/draft", {
         method: "PUT",
         headers: apiHeaders(),
         body: JSON.stringify({ id: doc.draftId, title, path, content, updated: Date.now() }),
-      });
-      if (p && p.catch) p.catch(() => {});
-    } catch (_) {}
+      })).then((response) => {
+        if (!response || !response.ok) retryIfCurrent();
+      }).catch(retryIfCurrent);
+    } catch (_) {
+      retryIfCurrent();
+    }
   }
 
   function deleteDraft(draftId) {
@@ -675,6 +690,7 @@
     if (!doc) return;
     clearTimeout(draftTimers.get(docId));
     draftTimers.delete(docId);
+    draftFirstChangedAt.delete(docId);
     if (!doc.draftOnServer) return;
     doc.draftOnServer = false;
     doc.lastDraftSent = null;

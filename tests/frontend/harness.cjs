@@ -76,6 +76,16 @@ function textResponse(text, status = 200) {
   };
 }
 
+function assetResponse(bytes, contentType = "image/png", status = 200) {
+  const data = Buffer.from(bytes);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    arrayBuffer: async () => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+    headers: { get: (name) => name.toLowerCase() === "content-type" ? contentType : null },
+  };
+}
+
 class FakeEventSource {
   constructor(url) {
     this.url = url;
@@ -293,6 +303,12 @@ async function createApp(options = {}) {
       read_only: !!(file && file.read_only),
       ...(file && file.read_only ? { read_only_reason: "no_write_bits" } : {}),
     });
+  };
+  app.routes["GET /api/asset"] = (call) => {
+    const asset = options.assets && options.assets[call.query.path];
+    if (!asset) return assetResponse([], "application/octet-stream", 404);
+    if (asset.error) return Promise.reject(asset.error);
+    return assetResponse(asset.bytes || [], asset.type || "image/png", asset.status || 200);
   };
   app.routes["GET /api/stat"] = (call) => {
     const file = files[call.query.path];

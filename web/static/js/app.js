@@ -3581,12 +3581,18 @@ menu in alto a destra.*
     }
   }
 
-  function exportStandaloneHtml() {
-    // Use an independent renderer so exporting cannot invalidate live task bindings.
+  async function exportStandaloneHtml() {
+    // Capture the complete export context before the first await. The export is
+    // deliberately detached from later edits, tab switches and live task state.
+    const content = editor.value;
+    const documentPath = state.currentPath;
+    const filename = (baseName(documentPath) || "document").replace(/\.md$/i, "");
     const exportContainer = document.createElement("div");
     const exportPreview = new LivePreviewEngine(null, exportContainer, { rewriteLocalImages: false });
+    const docDir = String(documentPath).replaceAll("\\", "/").replace(/\/[^/]*$/, "");
+    exportPreview.setBaseDir(docDir);
     try {
-      exportPreview.render(editor.value);
+      exportPreview.render(content);
     } finally {
       // initMarked registers renderer callbacks globally; restore the live instance's callbacks.
       window.livePreview.initMarked();
@@ -3594,38 +3600,51 @@ menu in alto a destra.*
 
     const clone = exportContainer;
     clone.querySelectorAll(".btn-copy-code").forEach((b) => b.remove());
-    const documentPath = typeof window.tcCurrentDocumentPath === "function"
-      ? window.tcCurrentDocumentPath() : "";
-    clone.querySelectorAll("img").forEach((img) => {
+    let notEmbedded = 0;
+    const localImages = Array.from(clone.querySelectorAll("img")).filter((img) => {
       const src = img.getAttribute("src") || "";
-      if (/^(?:data:|blob:|https?:)/i.test(src)) return;
+      return src && !/^(?:data:|blob:|https?:)/i.test(src);
+    });
+    await Promise.all(localImages.map(async (img) => {
+      const src = img.getAttribute("src") || "";
       let path = src;
       if (/^file:/i.test(src)) {
-        try { path = new URL(src).pathname; } catch (_) { return; }
+        try { path = new URL(src).pathname; } catch (_) { notEmbedded++; return; }
       }
-      path = path.split("/").map((part) => {
-        try { return decodeURIComponent(part); } catch (_) { return part; }
-      }).join("/").replaceAll("\\", "/");
+      try { path = decodeURIComponent(path); } catch (_) {}
+      path = path.replaceAll("\\", "/");
       if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
-      if (/^(?:[a-zA-Z]:\/|\\\\|\/)/.test(path)) {
-        const docDir = String(documentPath).replaceAll("\\", "/").replace(/\/[^/]*$/, "");
-        const drivePath = /^[a-zA-Z]:\//.test(path);
-        const driveDir = /^[a-zA-Z]:\//.test(docDir);
-        const prefix = docDir && drivePath === driveDir ? docDir.replace(/\/$/, "") + "/" : "";
-        const relative = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path.split("/").pop();
+      const isAbsolute = /^(?:[a-zA-Z]:\/|\\\\|\/)/.test(path);
+      const docDirNorm = docDir.replaceAll("\\", "/");
+      let absolute = path;
+      if (!isAbsolute) absolute = (docDirNorm ? docDirNorm.replace(/\/$/, "") + "/" : "") + path.replace(/^\.\//, "");
+      const query = "/api/asset?path=" + encodeURIComponent(absolute)
+        + (documentPath ? "&document=" + encodeURIComponent(documentPath) : "");
+      try {
+        const response = await apiGet(query);
+        if (!response.ok) throw new Error("asset unavailable");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const type = response.headers?.get?.("Content-Type") || "application/octet-stream";
+        img.setAttribute("src", "data:" + type.split(";")[0] + ";base64," + btoa(binary));
+      } catch (_) {
+        notEmbedded++;
+        // A standalone file must never expose a machine-specific path.
+        const relative = isAbsolute ? path.split("/").pop() : path;
         img.setAttribute("src", relative.split("/").map(encodeURIComponent).join("/"));
       }
-    });
+    }));
     clone.querySelectorAll("img").forEach((img) => {
       img.classList.remove("img-missing");
       img.removeAttribute("loading");
-      if (/Immagine remota non caricata/.test(img.getAttribute("title") || "")) {
-        img.removeAttribute("title");
-      }
+      if (/Immagine remota non caricata/.test(img.getAttribute("title") || "")) img.removeAttribute("title");
     });
     clone.querySelectorAll('[id^="tc-task-"]').forEach((el) => el.removeAttribute("id"));
     const rendered = clone.innerHTML || "<p>(documento vuoto)</p>";
-    const title = escapeHtml(baseName(state.currentPath).replace(/\.md$/i, "") || "Document");
+    const title = escapeHtml(filename || "Document");
     const standalone = `<!DOCTYPE html>
 <html>
 <head>
@@ -3659,9 +3678,14 @@ ${rendered}
     const blob = new Blob([standalone], { type: "text/html" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = (baseName(state.currentPath) || "document").replace(/\.md$/i, "") + ".html";
+    a.download = (filename || "document") + ".html";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    if (notEmbedded > 0) {
+      alert(notEmbedded === 1
+        ? "Avviso: 1 immagine non è stata incorporata nell'esportazione HTML."
+        : "Avviso: " + notEmbedded + " immagini non sono state incorporate nell'esportazione HTML.");
+    }
   }
 
   // One print path for the menu and the Ctrl+P shortcut: the preview must be

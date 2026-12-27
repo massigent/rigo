@@ -17,6 +17,7 @@ async function exportHtml(app) {
   app.win.URL.revokeObjectURL = () => {};
   app.win.HTMLAnchorElement.prototype.click = function () {};
   app.click("actionExportHtml");
+  await app.flush();
   app.win.Blob = OriginalBlob;
   return html;
 }
@@ -41,7 +42,13 @@ test("standalone HTML exports safe image URLs and preserves authored token-query
     "![blob](blob:https://example.test/id)",
     "![remote](https://example.test/img.png)",
   ].join("\n\n");
-  const app = await createApp({ files: { "/docs/a.md": { content: markdown, mod_time: 1000 } } });
+  const app = await createApp({
+    files: { "/docs/a.md": { content: markdown, mod_time: 1000 } },
+    assets: {
+      "/docs/img/locale.png": { bytes: [1, 2, 3], type: "image/png" },
+      "/docs/images/foto mia.png": { bytes: [4, 5], type: "image/jpeg" },
+    },
+  });
   t.after(() => app.close());
   await render(app);
 
@@ -54,13 +61,64 @@ test("standalone HTML exports safe image URLs and preserves authored token-query
   const doc = new app.win.DOMParser().parseFromString(html, "text/html");
   const urls = Array.from(doc.querySelectorAll("img")).map((img) => img.getAttribute("src"));
   assert.deepEqual(urls, [
-    "img/locale.png", "images/foto%20mia.png", "private.png", "win%20foto.png",
-    "images/file%23%3F%25%20name.png", "windows.png",
-    "images/hash%23query%3Fpercent%25%20space.png", "images/bad%25zz.png",
+    "data:image/png;base64,AQID", "data:image/jpeg;base64,BAU=", "private.png", "win%20foto.png",
+    "file%23%3F%25%20name.png", "windows.png", "hash%23query%3Fpercent%25%20space.png", "bad%25zz.png",
     "data:image/png;base64,AAAA", "blob:https://example.test/id", "https://example.test/img.png",
   ]);
+  assert.equal(app.callsTo("GET", "/api/asset").length, 8);
+  assert.equal(app.alertMessages.length, 1);
+  assert.match(app.alertMessages[0], /6 immagini non sono state incorporate/);
   assert.equal(doc.querySelector('a[href="https://esempio.it/?token=abc"]')?.textContent, "legitimate token query");
   assert.equal(app.document.querySelector("#previewContent img").getAttribute("src"), liveSrc);
+});
+
+test("HTML export uses the click-time document snapshot while assets are pending", async (t) => {
+  const markdown = "# Original\n\n![asset](img/pending.png)";
+  const app = await createApp({ files: { "/docs/a.md": { content: markdown, mod_time: 1000 } } });
+  t.after(() => app.close());
+  await render(app);
+  let resolveAsset;
+  app.routes["GET /api/asset"] = () => new Promise((resolve) => {
+    resolveAsset = () => resolve({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => Uint8Array.from([9]).buffer,
+      headers: { get: () => "image/png" },
+    });
+  });
+  let html = "";
+  const OriginalBlob = app.win.Blob;
+  app.win.Blob = class extends OriginalBlob {
+    constructor(parts, options) { super(parts, options); html = parts.map(String).join(""); }
+  };
+  app.win.URL.createObjectURL = () => "blob:snapshot";
+  app.win.URL.revokeObjectURL = () => {};
+  app.win.HTMLAnchorElement.prototype.click = function () {};
+  app.click("actionExportHtml");
+  await app.flush();
+  app.type("# Changed after click");
+  resolveAsset();
+  await app.flush();
+  app.win.Blob = OriginalBlob;
+  assert.match(html, /<h1[^>]*>Original<\/h1>/);
+  assert.doesNotMatch(html, /Changed after click/);
+  assert.match(html, /data:image\/png;base64,CQ==/);
+});
+
+test("HTML export warns in the singular when one local image cannot be embedded", async (t) => {
+  const app = await createApp({
+    files: { "/docs/a.md": { content: "![missing](img/missing.png)", mod_time: 1000 } },
+  });
+  t.after(() => app.close());
+  await render(app);
+  const html = await exportHtml(app);
+  const doc = new app.win.DOMParser().parseFromString(html, "text/html");
+  assert.equal(doc.querySelector("img")?.getAttribute("src"), "img/missing.png");
+  assert.equal(app.alertMessages.length, 1);
+  assert.equal(
+    app.alertMessages[0],
+    "Avviso: 1 immagine non è stata incorporata nell'esportazione HTML.",
+  );
 });
 
 test("live task checkboxes still edit their source after standalone export", async (t) => {

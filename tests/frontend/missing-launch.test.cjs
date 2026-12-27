@@ -6,14 +6,23 @@ const { createApp } = require("./harness.cjs");
 
 test("a deliberately launched missing Markdown path stays bound across reload and creates only after editing", async (t) => {
   const path = "/docs/rigo nuovo.md";
+  const first = await createApp({ activeFile: path, createMissing: true });
+  assert.equal(first.pathLabel(), path);
+  assert.equal(first.value(), "");
+  assert.equal(first.status(), "○ Non salvato", "a path not on disk must not be labelled saved");
+  assert.equal(first.callsTo("POST", "/api/save").length, 0, "boot must not create a file");
+  assert.equal(first.beforeUnloadBlocked(), false);
+  await first.advance(5100);
+  assert.equal(first.status(), "○ Non salvato");
+  // Close the first page and boot the real scripts in a fresh jsdom page,
+  // with the same missing active path, as on a browser reload.
+  await first.close();
   const app = await createApp({ activeFile: path, createMissing: true });
   t.after(() => app.close());
-
+  await app.advance(5100);
+  assert.equal(app.status(), "○ Non salvato", "the watchdog must preserve the state after reload");
   assert.equal(app.pathLabel(), path);
-  assert.equal(app.value(), "");
-  assert.equal(app.status(), "○ Non salvato", "a path not on disk must not be labelled saved");
-  assert.equal(app.callsTo("POST", "/api/save").length, 0, "boot must not create a file");
-  assert.equal(app.beforeUnloadBlocked(), false);
+  assert.equal(app.callsTo("POST", "/api/save").length, 0);
 
   app.append("# Nuovo");
   await app.advance(600);
@@ -83,4 +92,20 @@ test("a previously existing then deleted document is not reopened as a creatable
   assert.equal(app.status(), "⚠️ Il documento attivo non esiste piu'");
   assert.equal(app.pathLabel(), "Senza titolo");
   assert.equal(app.callsTo("POST", "/api/save").length, 0);
+});
+
+test("missing launch remains unsaved after reload and watchdog, while an external creation is not adopted", async (t) => {
+  const path = "/docs/reload-new.md";
+  const first = await createApp({ activeFile: path, createMissing: true });
+  await first.advance(5100);
+  assert.equal(first.status(), "○ Non salvato");
+  await first.close();
+  const second = await createApp({ activeFile: path, createMissing: true });
+  t.after(() => second.close());
+  await second.advance(5100);
+  assert.equal(second.status(), "○ Non salvato");
+  second.files[path] = { content: "external", mod_time: 99 };
+  await second.advance(5100);
+  assert.equal(second.value(), "");
+  assert.match(second.status(), /Cambiato su disco/);
 });

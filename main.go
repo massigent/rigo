@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -1670,9 +1671,31 @@ func forwardToPrimary(args []string) bool {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	challenge := make([]byte, 32)
+	if _, err := rand.Read(challenge); err != nil {
+		return false
+	}
+	probeReq, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	probeReq.Header.Set("X-Rigo-Challenge", hex.EncodeToString(challenge))
+	probe, err := client.Do(probeReq)
+	if err != nil {
+		_ = os.Remove(instanceLockPath())
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(info.Control))
+	_, _ = mac.Write(challenge)
+	proof, proofErr := hex.DecodeString(probe.Header.Get("X-Rigo-Proof"))
+	authenticated := proofErr == nil && hmac.Equal(proof, mac.Sum(nil))
+	probe.Body.Close()
+	if !authenticated {
+		_ = os.Remove(instanceLockPath())
+		return false
+	}
 	req.Header.Set("X-Rigo-Control", info.Control)
-
-	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		_ = os.Remove(instanceLockPath()) // stale lock, we are the primary now
@@ -1689,6 +1712,11 @@ func forwardToPrimary(args []string) bool {
 // authenticated with a per-run secret stored in the 0600 lock file, never with
 // the UI token, so no page and no other local process can drive it.
 func handleInternalOpen(w http.ResponseWriter, r *http.Request) {
+	if challenge, err := hex.DecodeString(r.Header.Get("X-Rigo-Challenge")); err == nil && len(challenge) == 32 && controlToken != "" {
+		mac := hmac.New(sha256.New, []byte(controlToken))
+		_, _ = mac.Write(challenge)
+		w.Header().Set("X-Rigo-Proof", hex.EncodeToString(mac.Sum(nil)))
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -2353,6 +2381,7 @@ func setupMux() *http.ServeMux {
 		// old_path == new_path. A missing or changed source is a distinct
 		// conflict: overwrite of the destination does not authorise losing
 		// external changes of the source.
+		var sourceSnapshot diskSnapshot
 		if oldAbs != "" {
 			if req.ExpectedRevision == "" {
 				writeAPIError(w, http.StatusPreconditionRequired, "revision_required", "", oldAbs, "",
@@ -2377,6 +2406,7 @@ func setupMux() *http.ServeMux {
 					"the source document is read-only ("+reason+")")
 				return
 			}
+			sourceSnapshot = srcSnap
 			if srcSnap.Revision != req.ExpectedRevision {
 				writeAPIError(w, http.StatusConflict, "conflict", "source_changed", oldAbs, srcSnap.Revision,
 					"the source document changed on disk")
@@ -2407,12 +2437,6 @@ func setupMux() *http.ServeMux {
 			}
 		}
 
-		if err := os.MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
-			status, code := writeFailureStatus(err)
-			writeAPIError(w, status, code, "", newAbs, "", err.Error())
-			return
-		}
-
 		// Refuse to silently replace a different document that already exists. A
 		// copy also needs consent when the destination is an existing *entry* whose
 		// referent is missing (a dangling symlink): os.Stat would follow the link
@@ -2431,12 +2455,27 @@ func setupMux() *http.ServeMux {
 			}
 		}
 
-		// History keys are resolved (symlinks included) before the file moves,
-		// so the move below still knows the old key after the source is gone.
+		// Preserve the verified source before creating directories or touching
+		// the destination. A failed required snapshot refuses the rename.
 		var histOldReal, histNewReal string
 		var histKeepOld bool
-		if oldAbs != "" && oldAbs != newAbs && !copySource {
+		if oldAbs != "" && !copySource {
 			histOldReal = historyRealPath(oldAbs)
+			if _, err := writeRequiredHistorySnapshot(histOldReal, sourceSnapshot.Content, sourceSnapshot.Revision, historyNowFunc()); err != nil {
+				writeAPIError(w, http.StatusServiceUnavailable, "history_failed", "", oldAbs, "", err.Error())
+				return
+			}
+		}
+
+		if err := os.MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
+			status, code := writeFailureStatus(err)
+			writeAPIError(w, status, code, "", newAbs, "", err.Error())
+			return
+		}
+
+		// History keys are resolved (symlinks included) before the file moves,
+		// so the move below still knows the old key after the source is gone.
+		if oldAbs != "" && !copySource {
 			histNewReal = historyPathAfterReplacement(newAbs)
 			if fi, err := os.Lstat(oldAbs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 				histKeepOld = true // the link goes away, its target stays
@@ -2452,7 +2491,10 @@ func setupMux() *http.ServeMux {
 					}
 				}
 				if !sameSourceEntry {
-					snapshotReplacedDestination(newAbs)
+					if err := snapshotReplacedDestination(newAbs); err != nil {
+						writeAPIError(w, http.StatusServiceUnavailable, "history_failed", "", newAbs, "", err.Error())
+						return
+					}
 				}
 			}
 		}

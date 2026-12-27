@@ -659,7 +659,7 @@
       clearDraftForDoc(docId);
       return;
     }
-    if (!path && !content) return;
+    if (!path && !content && !doc.draftOnServer) return;
     const title = draftTitleFor(path, content);
     const key = path + "\u0000" + title + "\u0000" + content;
     if (doc.lastDraftSent === key) return;
@@ -684,10 +684,11 @@
     }
   }
 
-  function deleteDraft(draftId) {
+  function deleteDraft(draftId, ifRevision = "") {
     if (!draftId) return;
     try {
-      const p = fetch("/api/draft?id=" + encodeURIComponent(draftId) + "&seq=" + nextDraftSeq(), {
+      const p = fetch("/api/draft?id=" + encodeURIComponent(draftId) + "&seq=" + nextDraftSeq()
+        + (ifRevision ? "&if_revision=" + encodeURIComponent(ifRevision) : ""), {
         method: "DELETE",
         headers: apiHeaders(),
       });
@@ -727,7 +728,18 @@
       }
       const stray = list.filter((d) => d && d.id && !openIds.has(d.id));
       if (!stray.length || !draftRecoveryBar || !draftRecoveryText) return;
-      pendingRecoveryDrafts = stray;
+      // Capture each offered draft while it still exists. Another window may
+      // recover and retire the original before this window uses its offer.
+      pendingRecoveryDrafts = await Promise.all(stray.map(async (summary) => {
+        try {
+          const res = await apiGet("/api/draft?id=" + encodeURIComponent(summary.id));
+          if (!res.ok) return summary;
+          const data = await res.json();
+          return { ...summary, content: data.content == null ? "" : data.content, title: data.title || summary.title, revision: data.revision || "" };
+        } catch (_) {
+          return summary;
+        }
+      }));
       draftRecoveryText.textContent = `Trovate ${stray.length} bozze non salvate dall'ultima sessione`;
       draftRecoveryBar.classList.remove("hidden");
     } catch (_) {}
@@ -737,25 +749,47 @@
     const list = pendingRecoveryDrafts.slice();
     pendingRecoveryDrafts = [];
     hideDraftRecoveryBar();
+    const failed = [];
     for (const summary of list) {
       let content = typeof summary.content === "string" ? summary.content : null;
       let title = summary.title || "";
       if (content === null) {
         try {
           const res = await apiGet("/api/draft?id=" + encodeURIComponent(summary.id));
-          if (!res.ok) continue;
-          const data = await res.json().catch(() => null);
-          if (!data) continue;
+          if (!res.ok) throw new Error("draft unavailable");
+          const data = await res.json();
           content = data.content == null ? "" : data.content;
           if (data.title) title = data.title;
+          summary.revision = data.revision || "";
         } catch (_) {
+          failed.push(summary);
           continue;
         }
       }
-      // Never over the original file: every recovered draft opens untitled.
-      // The new tab adopts the old draft id and is never deleted here: the
-      // draft is removed only when the tab is saved or closed.
-      openUntitledWithContent(content, title ? `Bozza recuperata \u2013 ${title}` : "Bozza recuperata", summary.id);
+      // Persist an independent copy before retiring the original or opening an
+      // editable tab. A failed PUT leaves the original available for retry.
+      const id = summary.recoveryId || genDraftId();
+      const draftTitle = draftTitleFor("", content);
+      try {
+        const res = await fetch("/api/draft", {
+          method: "PUT",
+          headers: apiHeaders(),
+          body: JSON.stringify({ id, title: draftTitle, path: "", content, updated: Date.now(), seq: nextDraftSeq() }),
+        });
+        if (!res || !res.ok) throw new Error("draft copy failed");
+        const result = await res.json();
+        if (!result || result.success === false || result.superseded) throw new Error("draft copy not confirmed");
+      } catch (_) {
+        failed.push({ ...summary, content, title, recoveryId: id });
+        continue;
+      }
+      if (validDiskRevision(summary.revision)) deleteDraft(summary.id, summary.revision);
+      openUntitledWithContent(content, title ? `Bozza recuperata \u2013 ${title}` : "Bozza recuperata", id);
+    }
+    if (failed.length) {
+      pendingRecoveryDrafts = failed;
+      draftRecoveryText.textContent = `Impossibile recuperare ${failed.length} bozze: riprova`;
+      draftRecoveryBar.classList.remove("hidden");
     }
   }
 
@@ -763,15 +797,18 @@
     const list = pendingRecoveryDrafts.slice();
     pendingRecoveryDrafts = [];
     hideDraftRecoveryBar();
-    for (const summary of list) deleteDraft(summary.id);
+    for (const summary of list) {
+      deleteDraft(summary.id);
+      // A failed response may have followed a successful server write.
+      if (summary.recoveryId) deleteDraft(summary.recoveryId);
+    }
   }
 
   // Open foreign content (a recovered draft, a history version) in a new
   // untitled tab. The buffer is dirty until the user saves it somewhere:
   // typed/recovered content is exactly what must not be lost silently.
-  // A recovered draft passes its server id as `adoptDraftId`: the tab adopts
-  // that draft (it overwrites it on the next send) and it is dirty even when
-  // empty, so no clean-path call deletes the draft while it is unsaved.
+  // A recovered draft adopts the independently persisted copy and remains
+  // dirty even when empty, until the user saves or discards it.
   function openUntitledWithContent(content, label, adoptDraftId) {
     state.openSeq += 1;
     const id = nextDocId++;
@@ -780,6 +817,7 @@
     if (adoptDraftId) {
       entry.draftId = adoptDraftId;
       entry.draftOnServer = true;
+      entry.lastDraftSent = "\u0000" + draftTitleFor("", content) + "\u0000" + content;
     }
     docStore.set(id, entry);
     tabOrder.push(id);
@@ -2414,6 +2452,7 @@ menu in alto a destra.*
               state.currentPath = data.path;
               updateDocTitle();
               window.livePreview.setBaseDir(dirOf(data.path));
+              if (state.viewMode !== "raw") window.livePreview.render(editor.value);
             }
           }
         }
@@ -2564,6 +2603,7 @@ menu in alto a destra.*
     }
 
     if (stat.exists === false) {
+      if (!state.diskRevision) return;
       // Keep the old baseline on purpose: a later save must conflict instead of
       // silently recreating the deleted file.
       if (!state.fileRemoved) {
@@ -2591,7 +2631,7 @@ menu in alto a destra.*
     }
     if (statRevision === state.diskRevision) return;
 
-    if (state.isDirty) {
+    if (state.isDirty || !state.diskRevision) {
       if (!state.remoteChanged) {
         state.remoteChanged = true;
         setSaveStatus("⚠️ Cambiato su disco", "unsaved");
@@ -3303,6 +3343,7 @@ menu in alto a destra.*
         if (state.currentPath === ctx.path) {
           state.currentPath = newPath;
           window.livePreview.setBaseDir(dirOf(newPath));
+          if (newPath !== ctx.path && state.viewMode !== "raw") window.livePreview.render(editor.value);
           updateDocTitle();
         }
         state.diskRevision = data.revision;
@@ -3686,6 +3727,21 @@ menu in alto a destra.*
         img.setAttribute("src", relative.split("/").map(encodeURIComponent).join("/"));
       }
     }));
+    clone.querySelectorAll("a[href]").forEach((link) => {
+      const href = link.getAttribute("href") || "";
+      let decoded = href;
+      for (let i = 0; i < 2; i++) {
+        let next;
+        try { next = decodeURIComponent(decoded); }
+        catch (_) { next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))); }
+        if (next === decoded) break;
+        decoded = next;
+      }
+      if (/^(?:https?:|mailto:|#)/i.test(decoded)) return;
+      if (/^(?:file:|~[\\/]|[a-z]:[\\/]|[\\/])/i.test(decoded)) {
+        link.removeAttribute("href");
+      }
+    });
     clone.querySelectorAll("img").forEach((img) => {
       img.classList.remove("img-missing");
       img.removeAttribute("loading");

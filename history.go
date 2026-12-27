@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -361,6 +362,23 @@ func writeHistorySnapshot(realPath string, content []byte, revision string, now 
 	return entry, true, nil
 }
 
+// Required snapshots must be readable and byte-exact even when the regular
+// history deduplication reused an existing filename based on its hash prefix.
+func writeRequiredHistorySnapshot(realPath string, content []byte, revision string, now time.Time) (historyEntry, error) {
+	entry, _, err := writeHistorySnapshot(realPath, content, revision, now)
+	if err != nil {
+		return historyEntry{}, err
+	}
+	stored, err := os.ReadFile(filepath.Join(historyDirFor(realPath), entry.ID+".md"))
+	if err != nil {
+		return historyEntry{}, fmt.Errorf("cannot verify history snapshot: %w", err)
+	}
+	if !bytes.Equal(stored, content) {
+		return historyEntry{}, fmt.Errorf("history snapshot does not match verified content")
+	}
+	return entry, nil
+}
+
 // historyLastWritten remembers, per real path, the revision this process
 // wrote last. Callers hold diskWriteMu (save/rename), the mutex only guards
 // the map itself.
@@ -441,21 +459,23 @@ func maybeSnapshotBeforeSave(writePath string, snap diskSnapshot, nextRevision s
 
 // snapshotReplacedDestination preserves content that atomicWrite is about to
 // replace. It intentionally ignores the autosave throttle and last-written map.
-func snapshotReplacedDestination(path string) {
+func snapshotReplacedDestination(path string) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		log.Printf("rigo history: read overwritten destination failed for %s: %v", path, err)
-		return
+		if os.IsNotExist(err) {
+			return nil // dangling symlink: there is no content to preserve
+		}
+		return err
 	}
 	realPath := historyPathAfterReplacement(path)
 	now := historyNowFunc()
-	if _, _, err := writeHistorySnapshot(realPath, content, contentRevision(content), now); err != nil {
-		log.Printf("rigo history: snapshot overwritten destination failed for %s: %v", realPath, err)
-		return
+	if _, err := writeRequiredHistorySnapshot(realPath, content, contentRevision(content), now); err != nil {
+		return err
 	}
 	if err := pruneHistoryDir(historyDirFor(realPath), now); err != nil {
 		log.Printf("rigo history: prune failed for %s: %v", realPath, err)
 	}
+	return nil
 }
 
 // maybeSnapshotAfterSave stores the just-written content when the save is an
@@ -631,6 +651,11 @@ func readDraftRecord(id string) (draftRecord, error) {
 		return rec, err
 	}
 	return rec, nil
+}
+
+func draftRecordRevision(rec draftRecord) string {
+	data, _ := json.Marshal(rec)
+	return contentRevision(data)
 }
 
 // listDraftRecords reads every valid draft, deleting those older than 30
@@ -820,7 +845,10 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 				http.Error(w, "cannot read draft", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(w, http.StatusOK, rec)
+			writeJSON(w, http.StatusOK, struct {
+				draftRecord
+				Revision string `json:"revision"`
+			}{rec, draftRecordRevision(rec)})
 		case http.MethodDelete:
 			id := r.URL.Query().Get("id")
 			if !draftIDRe.MatchString(id) {
@@ -830,6 +858,21 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 			seq, _ := strconv.ParseInt(r.URL.Query().Get("seq"), 10, 64)
 			draftOrderMu.Lock()
 			defer draftOrderMu.Unlock()
+			if expected := r.URL.Query().Get("if_revision"); expected != "" {
+				if !validDiskRevision(expected) {
+					http.Error(w, "invalid draft revision", http.StatusBadRequest)
+					return
+				}
+				current, err := readDraftRecord(id)
+				if err != nil && !os.IsNotExist(err) {
+					http.Error(w, "cannot read draft", http.StatusInternalServerError)
+					return
+				}
+				if err == nil && draftRecordRevision(current) != expected {
+					writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "id": id, "superseded": true})
+					return
+				}
+			}
 			if draftSuperseded(id, seq) {
 				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "id": id, "superseded": true})
 				return
@@ -849,15 +892,12 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		draftOrderMu.Lock()
+		defer draftOrderMu.Unlock()
 		recs := listDraftRecords(historyNowFunc())
 		drafts := []draftSummary{}
 		for _, rec := range recs {
-			drafts = append(drafts, draftSummary{
-				ID:      rec.ID,
-				Title:   rec.Title,
-				Path:    rec.Path,
-				Updated: rec.Updated,
-			})
+			drafts = append(drafts, draftSummary{ID: rec.ID, Title: rec.Title, Path: rec.Path, Updated: rec.Updated})
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"drafts": drafts})
 	}))

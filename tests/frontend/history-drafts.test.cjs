@@ -239,112 +239,75 @@ test("discarding a dirty untitled tab deletes its draft", async (t) => {
 
 // --------------------------------------------------------------- recovery
 
-test("stray drafts from a previous session are offered and recovered into a new untitled tab", async (t) => {
-  const app = await createApp({
-    drafts: [
-      { id: "recovered-123", title: "Appunti", path: "/docs/a.md", content: "testo recuperato", updated: 42 },
-    ],
-  });
+test("recovering a draft persists a new owned copy before retiring the original", async (t) => {
+  const app = await createApp({ drafts: [{ id: "recovered-123", title: "Appunti", path: "/docs/a.md", content: "testo recuperato", updated: 42 }] });
   t.after(() => app.close());
-  await app.flush();
-
-  const bar = app.document.getElementById("draftRecoveryBar");
-  assert.equal(bar.classList.contains("hidden"), false, "recovery bar is shown");
-  assert.equal(
-    app.document.getElementById("draftRecoveryText").textContent,
-    "Trovate 1 bozze non salvate dall'ultima sessione"
-  );
-
+  assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), false);
+  assert.equal(app.document.getElementById("draftRecoveryText").textContent, "Trovate 1 bozze non salvate dall'ultima sessione");
   app.click("btnDraftRecover");
   await app.flush();
-  await app.flush();
-
-  assert.equal(bar.classList.contains("hidden"), true);
+  assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), true);
   assert.deepEqual(tabLabels(app), ["a.md", "Bozza recuperata – Appunti"]);
+  assert.equal(app.files["/docs/a.md"].content, "alpha");
+  assert.equal(app.saveCalls().length, 0);
   assert.equal(app.value(), "testo recuperato");
-  assert.equal(app.pathLabel(), "Senza titolo", "recovered over no original file");
-  assert.equal(app.files["/docs/a.md"].content, "alpha", "the original file is untouched");
-  assert.equal(app.saveCalls().length, 0, "recovery writes nothing directly");
-  assert.equal(draftDeletes(app).length, 0, "the old draft is never deleted on recovery");
-  assert.ok(app.draftsStore["recovered-123"], "the old draft stays on the server");
-  assert.equal(app.beforeUnloadBlocked(), true, "the recovered buffer is not silently discardable");
-
-  // The recovered tab adopts the old draft id: its debounced send overwrites it.
+  assert.equal(app.pathLabel(), "Senza titolo");
+  assert.equal(app.beforeUnloadBlocked(), true);
+  const copied = draftPuts(app)[0].body;
+  assert.notEqual(copied.id, "recovered-123");
+  assert.equal(copied.content, "testo recuperato");
+  assert.equal(app.draftsStore["recovered-123"], undefined);
+  assert.equal(app.draftsStore[copied.id].content, "testo recuperato");
   await app.advance(3000);
-  assert.equal(draftPuts(app).length, 1);
-  assert.equal(draftPuts(app)[0].body.id, "recovered-123", "the next PUT uses the old id");
-  assert.equal(draftPuts(app)[0].body.content, "testo recuperato");
-  assert.equal(draftDeletes(app).length, 0);
-  assert.equal(app.draftsStore["recovered-123"].content, "testo recuperato");
-
-  // Discarding the recovered tab deletes the draft it adopted.
+  assert.equal(draftPuts(app).length, 1, "recovery copy is not resent unchanged");
   app.confirmAnswers.push(true);
   app.document.querySelectorAll(".doc-tab-close")[1].click();
   await app.flush();
-  assert.equal(draftDeletes(app).length, 1);
-  assert.equal(draftDeletes(app)[0].query.id, "recovered-123");
-  assert.equal(app.draftsStore["recovered-123"], undefined);
+  assert.equal(app.draftsStore[copied.id], undefined);
+  assert.ok(Number(draftDeletes(app).at(-1).query.seq) > copied.seq);
 });
 
-test("recovering two drafts at once deletes neither, and each tab keeps its own id", async (t) => {
-  const app = await createApp({
-    drafts: [
-      { id: "rec-first-1111", title: "Prima", path: "", content: "primo testo", updated: 1 },
-      { id: "rec-second-22", title: "Seconda", path: "", content: "secondo testo", updated: 2 },
-    ],
-  });
+test("recovering several drafts makes independent owned copies", async (t) => {
+  const app = await createApp({ drafts: [
+    { id: "rec-first-1111", title: "Prima", path: "", content: "primo testo", updated: 1 },
+    { id: "rec-second-22", title: "Seconda", path: "", content: "secondo testo", updated: 2 },
+  ] });
   t.after(() => app.close());
-  await app.flush();
-
   app.click("btnDraftRecover");
-  await app.flush();
   await app.flush();
   assert.deepEqual(tabLabels(app), ["a.md", "Bozza recuperata – Seconda", "Bozza recuperata – Prima"]);
-  assert.equal(draftDeletes(app).length, 0, "no draft is deleted while recovering");
-  assert.ok(app.draftsStore["rec-first-1111"] && app.draftsStore["rec-second-22"]);
-
+  const ids = draftPuts(app).map((c) => c.body.id);
+  assert.equal(new Set(ids).size, 2);
+  assert.ok(ids.every((id) => id !== "rec-first-1111" && id !== "rec-second-22"));
+  assert.equal(Object.keys(app.draftsStore).length, 2);
+  assert.deepEqual(ids.map((id) => app.draftsStore[id].content).sort(), ["primo testo", "secondo testo"]);
+  assert.equal(app.draftsStore["rec-first-1111"], undefined);
+  assert.equal(app.draftsStore["rec-second-22"], undefined);
   await app.advance(3000);
-  const ids = draftPuts(app).map((c) => c.body.id).sort();
-  assert.deepEqual(ids, ["rec-first-1111", "rec-second-22"], "each recovered tab overwrites its own old draft");
-  assert.equal(draftDeletes(app).length, 0);
+  assert.equal(draftPuts(app).length, 2, "unchanged independent copies are not resent");
 });
 
-test("a recovered draft with empty content is kept on the server until its tab is closed", async (t) => {
-  const app = await createApp({
-    drafts: [{ id: "rec-empty-333", title: "Vuoto", path: "", content: "", updated: 5 }],
-  });
+test("an empty recovered draft has its own copy until closed", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-empty-333", title: "Vuoto", path: "", content: "", updated: 5 }] });
   t.after(() => app.close());
-  await app.flush();
-
   app.click("btnDraftRecover");
   await app.flush();
-  await app.flush();
   assert.equal(app.value(), "");
-  assert.equal(app.beforeUnloadBlocked(), true, "the empty recovered buffer is still unsaved");
-
+  assert.equal(app.beforeUnloadBlocked(), true);
+  const id = draftPuts(app)[0].body.id;
   await app.advance(10000);
-  assert.equal(draftDeletes(app).length, 0, "the debounce does not delete the adopted draft");
-  assert.ok(app.draftsStore["rec-empty-333"], "the draft is still on the server");
-
+  assert.equal(app.draftsStore[id].content, "");
   app.confirmAnswers.push(true);
   app.document.querySelectorAll(".doc-tab-close")[1].click();
   await app.flush();
-  assert.equal(draftDeletes(app).length, 1);
-  assert.equal(draftDeletes(app)[0].query.id, "rec-empty-333");
+  assert.equal(app.draftsStore[id], undefined);
 });
 
-test("saving a recovered tab deletes the draft it adopted", async (t) => {
-  const app = await createApp({
-    drafts: [{ id: "rec-saved-444", title: "Salvare", path: "", content: "da salvare", updated: 7 }],
-  });
+test("saving a recovered tab leaves no orphan draft", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-saved-444", title: "Salvare", path: "", content: "da salvare", updated: 7 }] });
   t.after(() => app.close());
-  await app.flush();
-
   app.click("btnDraftRecover");
   await app.flush();
-  await app.flush();
-  assert.equal(draftDeletes(app).length, 0);
-
   app.click("docTitleBtn");
   await app.flush();
   const input = app.document.getElementById("fsFileNameInput");
@@ -352,13 +315,94 @@ test("saving a recovered tab deletes the draft it adopted", async (t) => {
   input.dispatchEvent(new app.win.Event("input", { bubbles: true }));
   app.click("btnFsConfirm");
   await app.flush();
-  await app.flush();
-
   assert.equal(app.pathLabel(), "/docs/recuperato.md");
   assert.equal(app.beforeUnloadBlocked(), false);
-  assert.equal(draftDeletes(app).length, 1);
-  assert.equal(draftDeletes(app)[0].query.id, "rec-saved-444");
-  assert.equal(app.draftsStore["rec-saved-444"], undefined);
+  assert.deepEqual(Object.keys(app.draftsStore), []);
+});
+
+test("two windows recover independent drafts from a shared store", async (t) => {
+  const store = Object.create(null), order = Object.create(null);
+  store["shared-draft-1"] = { id: "shared-draft-1", title: "Draft", path: "", content: "original", updated: 42 };
+  const first = await createApp({ sharedDraftsStore: store, sharedDraftOrder: order });
+  const second = await createApp({ sharedDraftsStore: store, sharedDraftOrder: order });
+  t.after(async () => { await first.close(); await second.close(); });
+  first.click("btnDraftRecover");
+  await first.flush();
+  second.click("btnDraftRecover");
+  await second.flush();
+  const id1 = draftPuts(first)[0].body.id, id2 = draftPuts(second)[0].body.id;
+  assert.notEqual(id1, id2);
+  first.type("edited in first");
+  await first.advance(3000);
+  assert.equal(store[id1].content, "edited in first");
+  second.confirmAnswers.push(true);
+  second.document.querySelectorAll(".doc-tab-close")[1].click();
+  await second.flush();
+  assert.equal(store[id2], undefined);
+  assert.equal(store[id1].content, "edited in first");
+  const writes = draftPuts(first).map((c) => c.body.seq);
+  const releaseSeq = Number(draftDeletes(first)[0].query.seq);
+  assert.ok(releaseSeq > writes[0], "source release follows the confirmed copy");
+  assert.ok(writes[1] > releaseSeq, "later draft writes retain sequence ordering");
+});
+
+test("failed recovery PUT preserves the original and retries the same new id", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-failure-1", title: "Retry", path: "", content: "safe", updated: 1 }] });
+  t.after(() => app.close());
+  const save = app.routes["PUT /api/draft"];
+  let first = true;
+  app.routes["PUT /api/draft"] = (call) => {
+    if (first) { first = false; return jsonResponse({ success: false }, 503); }
+    return save(call);
+  };
+  app.click("btnDraftRecover");
+  await app.flush();
+  assert.equal(app.draftsStore["rec-failure-1"].content, "safe");
+  assert.equal(draftDeletes(app).length, 0);
+  assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), false);
+  app.click("btnDraftRecover");
+  await app.flush();
+  assert.equal(app.value(), "safe");
+  assert.equal(draftPuts(app)[0].body.id, draftPuts(app)[1].body.id);
+  assert.ok(draftPuts(app)[1].body.seq > draftPuts(app)[0].body.seq);
+});
+
+test("a lost recovery PUT response reuses its id and leaves no orphan after save", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-lost-111", title: "Draft", path: "", content: "safe", updated: 1 }] });
+  t.after(() => app.close());
+  const save = app.routes["PUT /api/draft"];
+  let fail = true;
+  app.routes["PUT /api/draft"] = (call) => {
+    const result = save(call);
+    if (fail) { fail = false; return Promise.reject(new Error("response lost")); }
+    return result;
+  };
+  app.click("btnDraftRecover");
+  await app.flush();
+  assert.equal(Object.keys(app.draftsStore).length, 2);
+  app.click("btnDraftRecover");
+  await app.flush();
+  assert.equal(draftPuts(app)[0].body.id, draftPuts(app)[1].body.id);
+  app.click("docTitleBtn");
+  await app.flush();
+  const input = app.document.getElementById("fsFileNameInput");
+  input.value = "lost-response.md";
+  input.dispatchEvent(new app.win.Event("input", { bubbles: true }));
+  app.click("btnFsConfirm");
+  await app.flush();
+  assert.deepEqual(Object.keys(app.draftsStore), []);
+});
+
+test("a failed edit PUT keeps the recovered server copy", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-editfail-1", title: "Draft", path: "", content: "safe", updated: 1 }] });
+  t.after(() => app.close());
+  app.click("btnDraftRecover");
+  await app.flush();
+  const id = draftPuts(app)[0].body.id;
+  app.routes["PUT /api/draft"] = () => jsonResponse({ success: false }, 503);
+  app.type("new edits");
+  await app.advance(3000);
+  assert.equal(app.draftsStore[id].content, "safe");
 });
 
 test("ignoring the recovery offer deletes the stray drafts", async (t) => {
@@ -380,6 +424,7 @@ test("ignoring the recovery offer deletes the stray drafts", async (t) => {
 
   assert.equal(app.document.getElementById("draftRecoveryBar").classList.contains("hidden"), true);
   assert.deepEqual(draftDeletes(app).map((c) => c.query.id).sort(), ["stray-one-111", "stray-two-222"]);
+  assert.deepEqual(Object.keys(app.draftsStore), []);
   assert.deepEqual(tabLabels(app), ["a.md"]);
   assert.equal(app.value(), "alpha");
 });
@@ -671,4 +716,38 @@ test("edits refused while the file was missing are saved when it comes back", as
   await app.advance(5000);
   assert.equal(app.files["/docs/a.md"].content, "alpha edit");
   assert.equal(app.status(), "● Salvato");
+});
+
+test("emptying a recovered draft persists the empty content", async (t) => {
+  const app = await createApp({ drafts: [{ id: "rec-emptied-111", title: "Draft", path: "", content: "old", updated: 5 }] });
+  t.after(() => app.close());
+  app.click("btnDraftRecover");
+  await app.flush();
+  app.type("");
+  await app.advance(3500);
+  assert.equal(draftPuts(app).at(-1)?.body.content, "");
+});
+
+test("a recovery offer can be ignored after a page reload", async (t) => {
+  const store = Object.create(null);
+  store["reload-draft-1"] = { id: "reload-draft-1", title: "Draft", path: "", content: "original", updated: 42 };
+  const first = await createApp({ sharedDraftsStore: store });
+  assert.equal(first.document.getElementById("draftRecoveryBar").classList.contains("hidden"), false);
+  await first.close();
+  const second = await createApp({ sharedDraftsStore: store });
+  t.after(() => second.close());
+  second.click("btnDraftIgnore");
+  await second.flush();
+  assert.equal(store["reload-draft-1"], undefined);
+});
+
+test("recovery cannot delete an original modified after its offer", async (t) => {
+  const app = await createApp({ drafts: [{ id: "changed-offer-1", title: "Draft", path: "", content: "before", updated: 1 }] });
+  t.after(() => app.close());
+  app.draftsStore["changed-offer-1"] = { id: "changed-offer-1", title: "Draft", path: "", content: "newer", updated: 1 };
+  app.click("btnDraftRecover");
+  await app.flush();
+  assert.equal(app.value(), "before");
+  assert.equal(app.draftsStore["changed-offer-1"].content, "newer");
+  assert.ok(draftDeletes(app)[0].query.if_revision);
 });

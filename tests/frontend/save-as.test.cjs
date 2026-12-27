@@ -346,3 +346,20 @@ test("an overwrite retry that hits a source change reports the source, not the d
   assert.equal(app.status(), "⚠️ Il documento e' cambiato su disco");
   assert.ok(app.alertMessages.some((m) => /cambiato su disco/i.test(m)), "the source conflict is reported as such");
 });
+
+test("a confirmed move rerenders open preview images against the new document", async (t) => {
+  const app = await createApp({ files: { "/docs/a.md": { content: "![photo](img/photo.png)", mod_time: 1000 } } });
+  t.after(() => app.close());
+  app.click("btnModeSplit");
+  const src = () => app.document.querySelector("#previewContent img").getAttribute("src");
+  assert.match(src(), /path=%2Fdocs%2Fimg%2Fphoto.png/);
+  const renames = deferRoute(app, "POST /api/rename");
+  await openSaveAs(app);
+  submitSaveAs(app, "moved.md");
+  await app.flush();
+  renames.at(0).resolve(saveOk("/other/moved.md", 7000));
+  await app.flush();
+  assert.equal(app.pathLabel(), "/other/moved.md");
+  assert.match(src(), /path=%2Fother%2Fimg%2Fphoto.png/);
+  assert.match(src(), /document=%2Fother%2Fmoved.md/);
+});

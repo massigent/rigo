@@ -135,3 +135,34 @@ test("live task checkboxes still edit their source after standalone export", asy
   await app.flush();
   assert.match(app.value(), /- \[x\] export-safe task/);
 });
+
+test("standalone HTML strips absolute local links but preserves authored safe links and live preview", async (t) => {
+  const markdown = [
+    "[posix](/private/doc.pdf)",
+    "[encoded](%2Fprivate%2Fencoded.pdf)",
+    "[malformed](%2Fprivate%2Fbad%zz.pdf)",
+    "[double](%252Fprivate%252Fsecret.pdf)",
+    "[drive](C%3A%2Fprivate%2Fdoc.pdf)",
+    "[drive-back](C%3A%5Cprivate%5Cdoc.pdf)",
+    "[unc](%5C%5Cserver%5Cshare%5Cdoc.pdf)",
+    "[file](file:///private/doc.pdf)",
+    "[home](~/private/doc.pdf)",
+    "[relative](../notes/report.pdf)",
+    "[web](https://example.org/a)",
+    "[mail](mailto:test@example.org)",
+    "[anchor](#section)",
+  ].join("\n\n");
+  const app = await createApp({ files: { "/docs/a.md": { content: markdown, mod_time: 1 } } });
+  t.after(() => app.close());
+  await render(app);
+  const liveBefore = app.document.querySelector("#previewContent").innerHTML;
+  const html = await exportHtml(app);
+  const doc = new app.win.DOMParser().parseFromString(html, "text/html");
+  const links = Object.fromEntries([...doc.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]));
+  for (const label of ["posix", "encoded", "malformed", "double", "drive", "drive-back", "unc", "file", "home"]) assert.equal(links[label], null, label);
+  assert.equal(links.relative, "../notes/report.pdf");
+  assert.equal(links.web, "https://example.org/a");
+  assert.equal(links.mail, "mailto:test@example.org");
+  assert.equal(links.anchor, "#section");
+  assert.equal(app.document.querySelector("#previewContent").innerHTML, liveBefore);
+});

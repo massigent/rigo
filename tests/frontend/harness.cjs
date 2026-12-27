@@ -412,29 +412,41 @@ async function createApp(options = {}) {
     });
   };
   // --- drafts & version history doubles -----------------------------------
-  app.draftsStore = Object.create(null);
+  app.draftsStore = options.sharedDraftsStore || Object.create(null);
+  const draftOrder = options.sharedDraftOrder || Object.create(null);
   for (const d of options.drafts || []) {
     if (d && d.id) app.draftsStore[d.id] = Object.assign({ title: "", path: "", content: "", updated: 0 }, d);
   }
   app.historyVersions = options.historyVersions || [];
+  const draftRevision = (rec) => revOf(JSON.stringify([rec.id, rec.title || "", rec.path || "", rec.content || "", rec.updated || 0]));
   app.routes["GET /api/drafts"] = () => jsonResponse({
     drafts: Object.values(app.draftsStore)
-      .map(({ content, ...rest }) => rest)
+      .map(({ content, seq, ...rest }) => rest)
       .sort((a, b) => (b.updated || 0) - (a.updated || 0)),
   });
   app.routes["PUT /api/draft"] = (call) => {
-    if (call.body && call.body.id) app.draftsStore[call.body.id] = call.body;
+    if (call.body && call.body.id) {
+      const { id, seq } = call.body;
+      if (seq > 0 && seq < (draftOrder[id] || 0)) return jsonResponse({ success: true, id, superseded: true });
+      if (seq > 0) draftOrder[id] = seq;
+      app.draftsStore[id] = call.body;
+    }
     return jsonResponse({ success: true, id: call.body && call.body.id, updated: (call.body && call.body.updated) || 0 });
   };
   app.routes["POST /api/draft"] = app.routes["PUT /api/draft"];
   app.routes["GET /api/draft"] = (call) => {
     const rec = app.draftsStore[call.query.id];
     if (!rec) return textResponse("draft not found", 404);
-    return jsonResponse(rec);
+    return jsonResponse({ ...rec, revision: draftRevision(rec) });
   };
   app.routes["DELETE /api/draft"] = (call) => {
-    delete app.draftsStore[call.query.id];
-    return jsonResponse({ success: true, id: call.query.id });
+    const id = call.query.id;
+    const seq = Number(call.query.seq || 0);
+    if (call.query.if_revision && app.draftsStore[id] && draftRevision(app.draftsStore[id]) !== call.query.if_revision) return jsonResponse({ success: true, id, superseded: true });
+    if (seq > 0 && seq < (draftOrder[id] || 0)) return jsonResponse({ success: true, id, superseded: true });
+    if (seq > 0) draftOrder[id] = seq;
+    delete app.draftsStore[id];
+    return jsonResponse({ success: true, id });
   };
   app.routes["GET /api/history"] = (call) => jsonResponse({
     path: call.query.path,

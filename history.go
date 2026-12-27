@@ -460,6 +460,16 @@ func maybeSnapshotBeforeSave(writePath string, snap diskSnapshot, nextRevision s
 // snapshotReplacedDestination preserves content that atomicWrite is about to
 // replace. It intentionally ignores the autosave throttle and last-written map.
 func snapshotReplacedDestination(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file: %s", path)
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

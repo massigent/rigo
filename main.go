@@ -771,6 +771,13 @@ func readDiskSnapshot(p string) (diskSnapshot, error) {
 }
 
 func readSnapshotOnce(p string) (diskSnapshot, bool, error) {
+	info, err := os.Stat(p)
+	if err != nil {
+		return diskSnapshot{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return diskSnapshot{}, false, fmt.Errorf("not a regular file: %s", p)
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return diskSnapshot{}, false, err

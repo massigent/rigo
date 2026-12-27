@@ -129,13 +129,15 @@ primo avvio.
   file originale, una modifica fatta da un altro programma, l'ultimo autosave di una sessione
   precedente. Due versioni consecutive non hanno mai lo stesso contenuto. Conservazione per file:
   tutto delle ultime 24 ore, una versione per ora fino a 7 giorni, una per giorno fino a 30
-  giorni, nulla oltre; sopra le 300 versioni si sfoltisce prima l'ultimo giorno, così i giorni
+  giorni, nulla oltre tranne la versione più recente, che resta sempre (la regola si applica al
+  salvataggio e all'avvio); sopra le 300 versioni si sfoltisce prima l'ultimo giorno, così i giorni
   precedenti restano. La voce *Versioni precedenti…* nel menu azioni (`Ctrl+Shift+H`, solo per
   documenti con percorso) mostra l'anteprima in solo testo di ogni versione con la differenza di
   parole; **Ripristina** sostituisce il buffer come una normale modifica (annullabile con
   `Ctrl+Z`, salvata con il consueto controllo di revisione, disabilitata per i documenti in sola
   lettura) e **Apri in nuova scheda** la apre senza titolo. Rinominare un file sposta con sé la
-  sua cronologia; una copia no.
+  sua cronologia (rinominando un collegamento simbolico viene copiata, perché il file di
+  destinazione resta); una copia no.
 - **Bozze** — finché una scheda ha modifiche non confermate, il suo buffer è conservato come
   bozza in `~/.rigo/drafts/` (`0600`, inviata con debounce di ~3 s e solo se cambiata). La bozza
   viene eliminata appena la scheda è salvata, adotta la revisione su disco o viene chiusa

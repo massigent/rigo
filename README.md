@@ -128,12 +128,14 @@ launch.
   itself: the original file, a change made by another program, the last autosave of a previous
   session. Two consecutive snapshots never hold the same content. Retention per file: everything
   from the last 24 hours, one snapshot per hour up to 7 days, one per day up to 30 days, nothing
-  older; above 300 snapshots the most recent day is thinned first, so older days survive.
+  older except the newest snapshot, which is always kept (applied on save and at start-up);
+  above 300 snapshots the most recent day is thinned first, so older days survive.
   *Versioni precedenti…* in the actions menu (`Ctrl+Shift+H`, only for documents with a path)
   previews any version as plain text with a word count difference; **Ripristina** replaces the
   buffer as an ordinary edit (undoable with `Ctrl+Z`, saved through the usual revision check,
   disabled for read-only documents), and **Apri in nuova scheda** opens it untitled. Renaming a
-  file moves its history along; a copy does not.
+  file moves its history along (renaming a symlink copies it, since the target stays); a copy does
+  not.
 - **Drafts** — while a tab has unconfirmed edits, its buffer is kept as a draft in
   `~/.rigo/drafts/` (`0600`, sent after a ~3 s debounce and only when changed). A draft is deleted
   as soon as the tab is saved, adopts the disk revision, or is closed discarding its edits;

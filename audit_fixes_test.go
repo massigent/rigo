@@ -167,7 +167,7 @@ func TestMoveHistoryDirMergePartialFailureKeepsOldDir(t *testing.T) {
 		t.Skipf("symlink: %v", err)
 	}
 
-	moveHistoryDir(oldReal, newReal)
+	moveHistoryDir(oldReal, newReal, false)
 
 	if _, err := os.Lstat(oldDir); err != nil {
 		t.Fatalf("old history dir was removed after a partial merge: %v", err)
@@ -198,7 +198,7 @@ func TestMoveHistoryDirMergeSuccessRemovesOldDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	moveHistoryDir(oldReal, newReal)
+	moveHistoryDir(oldReal, newReal, false)
 
 	if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
 		t.Fatalf("old history dir remains after successful merge: %v", err)

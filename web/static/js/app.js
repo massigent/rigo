@@ -133,6 +133,7 @@
     eventSource: null,
     watchTimer: null,
     remoteChanged: false,
+    fileRemoved: false,
 
     // Document identity / plumbing (see the block comment above).
     docSession: 0,
@@ -242,6 +243,8 @@
     state.saveQueuedExplicit = false;
     state.saveQueuedForce = false;
     state.remoteChanged = false;
+    state.fileRemoved = false;
+    closeHistoryModal();
     return state.docSession;
   }
 
@@ -295,6 +298,7 @@
       readOnlyReason: "",
       isDirty: false,
       remoteChanged: false,
+      fileRemoved: false,
       bufferRevision: 0,
       savedRevision: 0,
       pendingWrite: null,
@@ -319,6 +323,7 @@
     doc.readOnlyReason = state.readOnlyReason;
     doc.isDirty = state.isDirty;
     doc.remoteChanged = state.remoteChanged;
+    doc.fileRemoved = state.fileRemoved;
     doc.bufferRevision = state.bufferRevision;
     doc.savedRevision = state.savedRevision;
     // writeChain permits only one unsettled network write at a time. A rename
@@ -380,6 +385,7 @@
     state.savedRevision = receipt ? receipt.revision : doc.savedRevision;
     state.isDirty = receipt ? state.bufferRevision !== state.savedRevision : doc.isDirty;
     state.remoteChanged = receipt && !state.isDirty ? false : doc.remoteChanged;
+    state.fileRemoved = state.remoteChanged && !!doc.fileRemoved;
     const policy = receipt && typeof receipt.confirmation.read_only === "boolean" ? receipt.confirmation : null;
     applyReadOnly(policy ? policy.read_only : doc.readOnly, policy ? policy.read_only_reason : doc.readOnlyReason);
     window.livePreview.setBaseDir(dirOf(state.currentPath));
@@ -599,6 +605,12 @@
   const draftTimers = new Map(); // docId -> timeout handle
   const draftFirstChangedAt = new Map(); // docId -> start of the current unsent edit window
   let pendingRecoveryDrafts = [];
+  // Orders draft requests: the server ignores one older than what it applied.
+  let lastDraftSeq = 0;
+  function nextDraftSeq() {
+    lastDraftSeq = Math.max(Date.now(), lastDraftSeq + 1);
+    return lastDraftSeq;
+  }
 
   function draftTitleFor(path, content) {
     if (path) return baseName(path);
@@ -663,7 +675,7 @@
       Promise.resolve(fetch("/api/draft", {
         method: "PUT",
         headers: apiHeaders(),
-        body: JSON.stringify({ id: doc.draftId, title, path, content, updated: Date.now() }),
+        body: JSON.stringify({ id: doc.draftId, title, path, content, updated: Date.now(), seq: nextDraftSeq() }),
       })).then((response) => {
         if (!response || !response.ok) retryIfCurrent();
       }).catch(retryIfCurrent);
@@ -675,7 +687,7 @@
   function deleteDraft(draftId) {
     if (!draftId) return;
     try {
-      const p = fetch("/api/draft?id=" + encodeURIComponent(draftId), {
+      const p = fetch("/api/draft?id=" + encodeURIComponent(draftId) + "&seq=" + nextDraftSeq(), {
         method: "DELETE",
         headers: apiHeaders(),
       });
@@ -899,8 +911,30 @@
     });
   }
 
+  // The list belongs to the path it was read for: a rename or a save that
+  // moves the open document reloads it.
+  function refreshHistoryModalForPath() {
+    const ctx = historyState.ctx;
+    if (ctx && sameDocument(ctx) && ctx.path !== state.currentPath) openHistoryModal();
+  }
+
+  function markHistorySelection(id) {
+    historyListEl?.querySelectorAll(".history-item").forEach((el) => {
+      el.classList.toggle("selected", el.dataset.historyId === id);
+    });
+  }
+
   async function selectHistoryVersion(id, ctx) {
-    if (!ctx || !sameDocument(ctx)) return;
+    if (!ctx || !sameDocument(ctx) || historyState.ctx !== ctx) return;
+    // Nothing can be restored until the version asked for last has arrived.
+    historyState.requestedId = id;
+    historyState.selectedId = null;
+    historyState.selectedContent = null;
+    if (historyPreviewEl) historyPreviewEl.textContent = "";
+    if (historySummaryEl) historySummaryEl.textContent = "";
+    if (btnHistoryRestore) btnHistoryRestore.disabled = true;
+    if (btnHistoryOpenNew) btnHistoryOpenNew.disabled = true;
+    markHistorySelection(id);
     let data = null;
     try {
       const res = await apiGet("/api/history/version?path=" + encodeURIComponent(ctx.path) + "&id=" + encodeURIComponent(id));
@@ -909,7 +943,7 @@
     } catch (_) {
       return;
     }
-    if (!data || !sameDocument(ctx) || historyState.ctx !== ctx) return;
+    if (!data || !sameDocument(ctx) || historyState.ctx !== ctx || historyState.requestedId !== id) return;
     const content = data.content == null ? "" : String(data.content);
     historyState.selectedId = id;
     historyState.selectedContent = content;
@@ -920,11 +954,6 @@
     }
     if (btnHistoryRestore) btnHistoryRestore.disabled = state.readOnly;
     if (btnHistoryOpenNew) btnHistoryOpenNew.disabled = false;
-    if (historyListEl) {
-      historyListEl.querySelectorAll(".history-item").forEach((el) => {
-        el.classList.toggle("selected", el.dataset.historyId === id);
-      });
-    }
   }
 
   function restoreHistoryVersion() {
@@ -2118,6 +2147,7 @@ menu in alto a destra.*
       return "dirty";
     }
     state.remoteChanged = false;
+    state.fileRemoved = false;
     clearDraftForDoc(activeDocId);
     if (!updateReadOnlyStatus()) setSaveStatus("● Salvato", "saved");
     return "clean";
@@ -2131,6 +2161,7 @@ menu in alto a destra.*
     syncTabStrip();
     if (clean) {
       state.remoteChanged = false;
+      state.fileRemoved = false;
       // A revision adopted from disk leaves no unconfirmed buffer behind.
       clearDraftForDoc(activeDocId);
     }
@@ -2177,6 +2208,7 @@ menu in alto a destra.*
 
   function updateDocTitle() {
     updateHistoryAction();
+    refreshHistoryModalForPath();
     const name = state.currentPath ? baseName(state.currentPath) : "Senza titolo.md";
     docTitle.textContent = name;
     statusFilePath.textContent = state.currentPath || "Senza titolo";
@@ -2402,6 +2434,7 @@ menu in alto a destra.*
           // misleading (an explicit force does not recreate it either).
           setSaveStatus("⚠️ File rimosso su disco", "unsaved");
           state.remoteChanged = true;
+          state.fileRemoved = true;
           outcome = "conflict";
         } else if (conflict !== "revision_mismatch") {
           // Unknown/malformed conflict: a protocol error, never an implicit
@@ -2437,6 +2470,7 @@ menu in alto a destra.*
           applyReadOnly(true, data.read_only_reason || "");
           setSaveStatus("🔒 Sola lettura — modifiche non salvate", "readonly");
           state.remoteChanged = false;
+          state.fileRemoved = false;
           outcome = "protocol";
         } else {
           setSaveStatus("⚠️ Scrittura non consentita", "unsaved");
@@ -2532,7 +2566,8 @@ menu in alto a destra.*
     if (stat.exists === false) {
       // Keep the old baseline on purpose: a later save must conflict instead of
       // silently recreating the deleted file.
-      if (!state.remoteChanged) {
+      if (!state.fileRemoved) {
+        state.fileRemoved = true;
         state.remoteChanged = true;
         setSaveStatus("⚠️ File rimosso su disco", "unsaved");
       }
@@ -2540,7 +2575,21 @@ menu in alto a destra.*
     }
 
     const statRevision = typeof stat.revision === "string" ? stat.revision : "";
-    if (!statRevision || statRevision === state.diskRevision) return;
+    if (!statRevision) return;
+    if (state.fileRemoved) {
+      // The file is back: withdraw the warning. A content that differs from the
+      // baseline is reported or reloaded below like any external change.
+      state.fileRemoved = false;
+      state.remoteChanged = false;
+      restoreSaveStatus();
+      if (statRevision === state.diskRevision) {
+        // The save refused while the file was missing is still owed.
+        if (state.isDirty) saveFile(true);
+        else clearDraftForDoc(activeDocId);
+        return;
+      }
+    }
+    if (statRevision === state.diskRevision) return;
 
     if (state.isDirty) {
       if (!state.remoteChanged) {

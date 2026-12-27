@@ -611,3 +611,79 @@ func TestHistoryCapKeepsOlderTiers(t *testing.T) {
 		t.Fatalf("kept %d, want %d", kept, historyMaxPerFile)
 	}
 }
+
+func TestDraftRequestsOutOfOrder(t *testing.T) {
+	_, h, _ := histTestSetup(t)
+	const id = "d-outoforder-0001"
+	put := func(content string, seq int) {
+		rec := histDo(t, h, "PUT", "/api/draft", map[string]interface{}{"id": id, "content": content, "seq": seq})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	del := func(seq int) {
+		rec := histDo(t, h, "DELETE", fmt.Sprintf("/api/draft?id=%s&seq=%d", id, seq), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	put("newer", 20)
+	put("older", 10)
+	if got, err := readDraftRecord(id); err != nil || got.Content != "newer" {
+		t.Fatalf("late PUT replaced a newer draft: %q %v", got.Content, err)
+	}
+	del(15)
+	if _, err := readDraftRecord(id); err != nil {
+		t.Fatalf("late DELETE removed a newer draft: %v", err)
+	}
+	del(30)
+	put("late", 25)
+	if _, err := readDraftRecord(id); !os.IsNotExist(err) {
+		t.Fatalf("late PUT brought back a deleted draft: %v", err)
+	}
+}
+
+func TestHistorySweepExpiresIdleFilesKeepingTheNewest(t *testing.T) {
+	_, _, now := histTestSetup(t)
+	doc := filepath.Join(t.TempDir(), "idle.md")
+	for i, content := range []string{"first", "second", "third"} {
+		at := now.Add(time.Duration(i) * time.Hour)
+		if _, _, err := writeHistorySnapshot(doc, []byte(content), contentRevision([]byte(content)), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweepHistory(now.Add(40 * 24 * time.Hour))
+	entries, err := listHistoryEntries(historyDirFor(doc))
+	if err != nil || len(entries) != 1 || entries[0].Prefix != revisionPrefix12(contentRevision([]byte("third"))) {
+		t.Fatalf("entries after sweep=%+v err=%v, want only the newest", entries, err)
+	}
+}
+
+func TestHistoryRenameOfSymlinkKeepsTargetHistory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on windows")
+	}
+	_, h, _ := histTestSetup(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.md")
+	link := filepath.Join(dir, "link.md")
+	moved := filepath.Join(dir, "moved.md")
+	histWriteFile(t, target, "one")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	histSave(t, h, link, "two", contentRevision([]byte("one")), true)
+	rec := histDo(t, h, "POST", "/api/rename", map[string]interface{}{
+		"old_path": link, "new_path": moved, "content": "two", "expected_revision": contentRevision([]byte("two")),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := histContents(t, h, target); len(got) != 2 {
+		t.Fatalf("target lost its history: %q", got)
+	}
+	if got := histContents(t, h, moved); len(got) != 2 {
+		t.Fatalf("renamed document has history %q, want 2 snapshots", got)
+	}
+}

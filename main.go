@@ -2434,9 +2434,13 @@ func setupMux() *http.ServeMux {
 		// History keys are resolved (symlinks included) before the file moves,
 		// so the move below still knows the old key after the source is gone.
 		var histOldReal, histNewReal string
+		var histKeepOld bool
 		if oldAbs != "" && oldAbs != newAbs && !copySource {
 			histOldReal = historyRealPath(oldAbs)
 			histNewReal = historyPathAfterReplacement(newAbs)
+			if fi, err := os.Lstat(oldAbs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				histKeepOld = true // the link goes away, its target stays
+			}
 		}
 
 		if oldAbs != newAbs {
@@ -2482,7 +2486,7 @@ func setupMux() *http.ServeMux {
 		// Best-effort: a successful rename (not a copy) carries its history
 		// to the new path.
 		if histOldReal != "" {
-			moveHistoryDir(histOldReal, histNewReal)
+			moveHistoryDir(histOldReal, histNewReal, histKeepOld)
 		}
 
 		var newMod int64
@@ -2787,6 +2791,8 @@ func main() {
 		// policy and by verifying the connecting process belongs to this user.
 		go openDesktopWindow(appURL, *appFlag)
 	}
+
+	go sweepHistory(historyNowFunc())
 
 	server := &http.Server{
 		Handler:           handler,

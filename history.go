@@ -264,8 +264,9 @@ func selectHistoryKeep(nanos []int64, now time.Time) []bool {
 	return keep
 }
 
-// pruneHistoryLocked deletes snapshots of dir that the retention policy
-// drops. It is called after every snapshot write for that file.
+// pruneHistoryDir deletes snapshots of dir that the retention policy
+// drops, always keeping the newest one. It is called after every snapshot write
+// for that file and by the start-up sweep.
 func pruneHistoryDir(dir string, now time.Time) error {
 	entries, err := listHistoryEntries(dir)
 	if err != nil {
@@ -279,6 +280,9 @@ func pruneHistoryDir(dir string, now time.Time) error {
 		nanos[i] = e.Nano
 	}
 	keep := selectHistoryKeep(nanos, now)
+	// The newest snapshot is never dropped, however old: for a file that has
+	// not been saved in a month it is the only way back.
+	keep[0] = true
 	for i, e := range entries {
 		if keep[i] {
 			continue
@@ -288,6 +292,30 @@ func pruneHistoryDir(dir string, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// sweepHistory applies the retention policy to every file's history, so that
+// files that are no longer being saved also lose their expired snapshots.
+func sweepHistory(now time.Time) {
+	des, err := os.ReadDir(historyRootDir())
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("rigo history: sweep: %v", err)
+		}
+		return
+	}
+	for _, de := range des {
+		if !de.IsDir() {
+			continue
+		}
+		dir := filepath.Join(historyRootDir(), de.Name())
+		diskWriteMu.Lock()
+		err := pruneHistoryDir(dir, now)
+		diskWriteMu.Unlock()
+		if err != nil {
+			log.Printf("rigo history: prune failed for %s: %v", dir, err)
+		}
+	}
 }
 
 // writeHistorySnapshot stores content as a snapshot of realPath if it is not
@@ -459,8 +487,9 @@ func maybeSnapshotAfterSave(writePath string, content []byte, revision string, c
 }
 
 // moveHistoryDir best-effort moves (or merges) the history of oldReal under
-// newReal after a successful rename (never for a copy). Errors are logged.
-func moveHistoryDir(oldReal, newReal string) {
+// newReal after a successful rename (never for a copy). keepOld copies instead,
+// for a renamed symlink whose target stays on disk. Errors are logged.
+func moveHistoryDir(oldReal, newReal string, keepOld bool) {
 	if oldReal == "" || newReal == "" || oldReal == newReal {
 		return
 	}
@@ -476,7 +505,7 @@ func moveHistoryDir(oldReal, newReal string) {
 		log.Printf("rigo history: move %s -> %s: %v", oldDir, newDir, err)
 		return
 	}
-	if _, err := os.Stat(newDir); os.IsNotExist(err) {
+	if _, err := os.Stat(newDir); os.IsNotExist(err) && !keepOld {
 		if err := os.Rename(oldDir, newDir); err != nil {
 			log.Printf("rigo history: move %s -> %s: %v", oldDir, newDir, err)
 			return
@@ -484,6 +513,10 @@ func moveHistoryDir(oldReal, newReal string) {
 	} else {
 		// Destination history already exists (e.g. an overwritten file):
 		// merge snapshots that are not already there, then drop the old dir.
+		if err := ensureDir0700(newDir); err != nil {
+			log.Printf("rigo history: move %s -> %s: %v", oldDir, newDir, err)
+			return
+		}
 		des, err := os.ReadDir(oldDir)
 		if err != nil {
 			log.Printf("rigo history: move %s -> %s: %v", oldDir, newDir, err)
@@ -514,7 +547,7 @@ func moveHistoryDir(oldReal, newReal string) {
 				mergeFailed = true
 			}
 		}
-		if !mergeFailed {
+		if !mergeFailed && !keepOld {
 			_ = os.RemoveAll(oldDir)
 		}
 	}
@@ -552,6 +585,29 @@ const draftMaxAge = 30 * 24 * time.Hour
 
 func draftFilePath(id string) string {
 	return filepath.Join(draftsRootDir(), id+".json")
+}
+
+// Draft requests travel on separate connections and may be handled out of
+// order: a late PUT could bring back a deleted draft, a late DELETE could drop
+// a newer one. The UI numbers them and the older ones are ignored.
+var (
+	draftOrderMu sync.Mutex
+	draftOrder   = map[string]int64{} // draft file -> newest sequence applied
+)
+
+// draftSuperseded reports whether a newer request for this draft was already
+// applied, and records seq otherwise. Unnumbered requests (0) always apply.
+// The caller holds draftOrderMu until its file operation is done.
+func draftSuperseded(id string, seq int64) bool {
+	if seq <= 0 {
+		return false
+	}
+	key := draftFilePath(id)
+	if seq < draftOrder[key] {
+		return true
+	}
+	draftOrder[key] = seq
+	return false
 }
 
 func saveDraftRecord(rec draftRecord) error {
@@ -711,10 +767,14 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/draft", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut, http.MethodPost:
-			var rec draftRecord
-			if err := decodeJSONBody(w, r, &rec); err != nil {
+			var body struct {
+				draftRecord
+				Seq int64 `json:"seq"`
+			}
+			if err := decodeJSONBody(w, r, &body); err != nil {
 				return
 			}
+			rec := body.draftRecord
 			if !draftIDRe.MatchString(rec.ID) {
 				http.Error(w, "invalid draft id", http.StatusBadRequest)
 				return
@@ -729,6 +789,12 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 			}
 			if rec.Updated == 0 {
 				rec.Updated = historyNowFunc().UnixMilli()
+			}
+			draftOrderMu.Lock()
+			defer draftOrderMu.Unlock()
+			if draftSuperseded(rec.ID, body.Seq) {
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "id": rec.ID, "superseded": true})
+				return
 			}
 			if err := saveDraftRecord(rec); err != nil {
 				http.Error(w, "cannot save draft: "+err.Error(), http.StatusInternalServerError)
@@ -759,6 +825,13 @@ func registerHistoryDraftRoutes(mux *http.ServeMux) {
 			id := r.URL.Query().Get("id")
 			if !draftIDRe.MatchString(id) {
 				http.Error(w, "invalid draft id", http.StatusBadRequest)
+				return
+			}
+			seq, _ := strconv.ParseInt(r.URL.Query().Get("seq"), 10, 64)
+			draftOrderMu.Lock()
+			defer draftOrderMu.Unlock()
+			if draftSuperseded(id, seq) {
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "id": id, "superseded": true})
 				return
 			}
 			if err := os.Remove(draftFilePath(id)); err != nil && !os.IsNotExist(err) {

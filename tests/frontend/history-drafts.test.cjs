@@ -583,3 +583,92 @@ test("Ctrl+S sends checkpoint while autosave does not", async (t) => {
   assert.equal(app.saveCalls().length, 2);
   assert.equal(app.lastSave().body.checkpoint, false);
 });
+
+// ------------------------------------------------- ordering and stale state
+
+test("draft requests are numbered in the order they are sent", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  app.append(" draft");
+  app.files["/docs/a.md"] = { content: "external", mod_time: 9000 };
+  await app.advance(3000);
+  app.files["/docs/a.md"] = { content: "alpha", mod_time: 1000 };
+  app.ctrlS();
+  await app.flush();
+
+  const put = draftPuts(app)[0].body.seq;
+  const del = Number(draftDeletes(app)[0].query.seq);
+  assert.ok(put > 0);
+  assert.ok(del > put, "the DELETE supersedes the PUT sent before it");
+});
+
+test("a slow history version cannot replace the one selected after it", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  app.historyVersions = historyVersions();
+  app.click("actionHistory");
+  await app.flush();
+
+  const pending = deferRoute(app, "GET /api/history/version");
+  const [first, second] = app.document.querySelectorAll("#historyList .history-item");
+  second.click();
+  first.click();
+  await app.flush();
+  assert.equal(app.document.getElementById("btnHistoryRestore").disabled, true,
+    "nothing to restore while the selection is loading");
+  const [newest, older] = app.historyVersions;
+  pending.at(1).resolve(jsonResponse(newest));
+  await app.flush();
+  pending.at(0).resolve(jsonResponse(older));
+  await app.flush();
+
+  assert.equal(app.document.getElementById("historyPreview").textContent, newest.content);
+  assert.ok(first.classList.contains("selected"));
+});
+
+test("the history list is reloaded when the open document moves", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+  app.historyVersions = historyVersions();
+  app.append(" edit");
+  app.routes["POST /api/save"] = (call) => jsonResponse({
+    success: true, path: "/real/a.md", revision: revOf(call.body.content), mod_time: 2000,
+  });
+  app.click("actionHistory");
+  await app.flush();
+  await app.advance(600);
+
+  assert.equal(app.pathLabel(), "/real/a.md");
+  assert.equal(app.callsTo("GET", "/api/history").at(-1).query.path, "/real/a.md");
+  assert.ok(historyModalOpen(app));
+});
+
+test("the removed-file warning is withdrawn when the file comes back", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  delete app.files["/docs/a.md"];
+  await app.advance(5000);
+  assert.match(app.status(), /rimosso/);
+
+  app.files["/docs/a.md"] = { content: "alpha", mod_time: 1000 };
+  await app.advance(5000);
+  assert.equal(app.status(), "● Salvato");
+  assert.equal(app.beforeUnloadBlocked(), false);
+});
+
+test("edits refused while the file was missing are saved when it comes back", async (t) => {
+  const app = await createApp();
+  t.after(() => app.close());
+
+  delete app.files["/docs/a.md"];
+  app.append(" edit");
+  await app.advance(5000);
+  assert.match(app.status(), /rimosso/);
+
+  app.files["/docs/a.md"] = { content: "alpha", mod_time: 1000 };
+  await app.advance(5000);
+  assert.equal(app.files["/docs/a.md"].content, "alpha edit");
+  assert.equal(app.status(), "● Salvato");
+});

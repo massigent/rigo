@@ -34,22 +34,24 @@ import (
 var embeddedWebFS embed.FS
 
 var (
-	version           = "1.3.0"
-	activeFileMu      sync.RWMutex
-	activePath        string
-	activeDir         string
-	openedAssetDocs   = make(map[string]struct{})
-	openedAssetDocsMu sync.RWMutex
-	appToken          string
-	recentsPath       string
-	recentsMu         sync.Mutex
-	recentsList       []string
-	recentsPersisted  bool
-	controlToken      string
-	events            = newEventHub()
-	primaryPort       int
-	appMode           = true
-	noBrowser         = false
+	version             = "1.3.0"
+	activeFileMu        sync.RWMutex
+	activePath          string
+	activeDir           string
+	activeCreateMissing bool
+	startupLaunchError  string
+	openedAssetDocs     = make(map[string]struct{})
+	openedAssetDocsMu   sync.RWMutex
+	appToken            string
+	recentsPath         string
+	recentsMu           sync.Mutex
+	recentsList         []string
+	recentsPersisted    bool
+	controlToken        string
+	events              = newEventHub()
+	primaryPort         int
+	appMode             = true
+	noBrowser           = false
 
 	idleShutdownTimer *time.Timer
 	idleShutdownMu    sync.Mutex
@@ -97,6 +99,9 @@ type InitResponse struct {
 	// FileExists distinguishes "the active file is really empty" (true, with a
 	// revision over the empty bytes) from "the active file is gone" (false).
 	FileExists bool `json:"file_exists"`
+	// CreateMissing marks a deliberate launch of a new Markdown path.
+	CreateMissing bool   `json:"create_missing,omitempty"`
+	LaunchError   string `json:"launch_error,omitempty"`
 	// ReadOnly is the application write policy for the active file; it is not
 	// part of the content revision. ReadOnlyReason is advisory metadata.
 	ReadOnly       bool     `json:"read_only"`
@@ -1509,25 +1514,31 @@ func instanceLockPath() string {
 // ---------------------------------------------------------------- Event hub
 //
 // Keeps the UI in sync when a second process forwards files to the primary.
+type openEvent struct {
+	Path          string `json:"path,omitempty"`
+	CreateMissing bool   `json:"create_missing,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
 type eventHub struct {
 	mu   sync.Mutex
-	subs map[chan string]struct{}
+	subs map[chan openEvent]struct{}
 }
 
 func newEventHub() *eventHub {
-	return &eventHub{subs: make(map[chan string]struct{})}
+	return &eventHub{subs: make(map[chan openEvent]struct{})}
 }
 
-func (h *eventHub) subscribe() chan string {
+func (h *eventHub) subscribe() chan openEvent {
 	cancelIdleShutdown()
-	ch := make(chan string, 8)
+	ch := make(chan openEvent, 8)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
 	return ch
 }
 
-func (h *eventHub) unsubscribe(ch chan string) {
+func (h *eventHub) unsubscribe(ch chan openEvent) {
 	h.mu.Lock()
 	if _, ok := h.subs[ch]; ok {
 		delete(h.subs, ch)
@@ -1541,12 +1552,12 @@ func (h *eventHub) unsubscribe(ch chan string) {
 	}
 }
 
-func (h *eventHub) publish(path string) {
+func (h *eventHub) publish(event openEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch := range h.subs {
 		select {
-		case ch <- path:
+		case ch <- event:
 		default: // slow client: drop instead of blocking the editor
 		}
 	}
@@ -1569,19 +1580,47 @@ type instanceInfo struct {
 // openForwardedFile applies a path received from a second launcher and tells
 // every connected UI to open it.
 func openForwardedFile(p string) {
-	if p == "" || p == "__FOCUS__" {
-		events.publish("__FOCUS__")
+	if p == "__FOCUS__" {
+		events.publish(openEvent{Path: "__FOCUS__"})
+		return
+	}
+	if p == "" {
+		publishOpenError("Percorso non valido: nessun documento è stato aperto.")
 		return
 	}
 	abs, err := cleanAbs(p)
-	if err != nil || !isSafeMarkdownPath(abs) {
+	if err != nil {
+		publishOpenError("Percorso non valido: non è stato aperto.")
 		return
 	}
+	if !isSafeMarkdownPath(abs) {
+		publishOpenError("Estensione non supportata: apri un file Markdown.")
+		return
+	}
+	if !dirExists(filepath.Dir(abs)) {
+		publishOpenError("Cartella madre inesistente o non accessibile: nessun file è stato creato.")
+		return
+	}
+	_, statErr := os.Stat(abs)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		publishOpenError("Impossibile accedere al percorso: il documento non è stato aperto.")
+		return
+	}
+	createMissing := os.IsNotExist(statErr)
 	activeFileMu.Lock()
 	activePath = abs
 	activeDir = filepath.Dir(abs)
+	activeCreateMissing = createMissing
+	startupLaunchError = ""
 	activeFileMu.Unlock()
-	events.publish(abs)
+	events.publish(openEvent{Path: abs, CreateMissing: createMissing})
+}
+
+func publishOpenError(message string) {
+	activeFileMu.Lock()
+	startupLaunchError = message
+	activeFileMu.Unlock()
+	events.publish(openEvent{Error: message})
 }
 
 // forwardToPrimary hands the file list to a running instance over HTTP (the old
@@ -1597,10 +1636,27 @@ func forwardToPrimary(args []string) bool {
 		return false
 	}
 
-	paths := make([]string, 0, len(args))
-	for _, a := range args {
-		if abs, err := cleanAbs(a); err == nil {
+	// Always hand arguments to the live primary. Resolve valid relative paths
+	// in the launching process, but keep invalid input so the primary can report
+	// it in the UI; falling back could start a second server and replace its lock.
+	// Bound each field and the count so hostile/accidental CLI input stays below
+	// the control endpoint's body limit and cannot cause fallback by size alone.
+	const maxForwardedPaths = 64
+	const maxForwardedPathBytes = 2048
+	paths := make([]string, 0, min(len(args), maxForwardedPaths+1))
+	for i, arg := range args {
+		if i >= maxForwardedPaths {
+			paths = append(paths, "")
+			break
+		}
+		if len(arg) > maxForwardedPathBytes {
+			paths = append(paths, "")
+			continue
+		}
+		if abs, err := cleanAbs(arg); err == nil && len(abs) <= maxForwardedPathBytes {
 			paths = append(paths, abs)
+		} else {
+			paths = append(paths, "")
 		}
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
@@ -1624,7 +1680,9 @@ func forwardToPrimary(args []string) bool {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-	return resp.StatusCode == http.StatusOK
+	// A response proves that an instance answered. Even a rejected request must
+	// not make this launcher start a competing primary and replace its lock.
+	return true
 }
 
 // handleInternalOpen is the single-instance control channel. It is
@@ -1720,6 +1778,8 @@ func setupMux() *http.ServeMux {
 		activeFileMu.RLock()
 		curPath := activePath
 		curDir := activeDir
+		createMissing := activeCreateMissing
+		launchError := startupLaunchError
 		activeFileMu.RUnlock()
 
 		// Content and revision come from the same snapshot read: a later
@@ -1780,6 +1840,14 @@ func setupMux() *http.ServeMux {
 				return
 			}
 			snap = loaded
+			if loaded.Exists && createMissing {
+				activeFileMu.Lock()
+				if activePath == curPath {
+					activeCreateMissing = false
+				}
+				activeFileMu.Unlock()
+				createMissing = false
+			}
 			registerAssetDocument(curPath)
 		}
 
@@ -1789,16 +1857,18 @@ func setupMux() *http.ServeMux {
 		recentsMu.Unlock()
 
 		resp := InitResponse{
-			Version:      version,
-			Token:        appToken,
-			OS:           runtime.GOOS,
-			ActiveFile:   curPath,
-			ActiveDir:    curDir,
-			DefaultDir:   defaultSaveDir(curDir),
-			Recents:      recentsCopy,
-			FileContent:  string(snap.Content),
-			FileRevision: snap.Revision,
-			FileExists:   snap.Exists,
+			Version:       version,
+			Token:         appToken,
+			OS:            runtime.GOOS,
+			ActiveFile:    curPath,
+			ActiveDir:     curDir,
+			DefaultDir:    defaultSaveDir(curDir),
+			Recents:       recentsCopy,
+			FileContent:   string(snap.Content),
+			FileRevision:  snap.Revision,
+			FileExists:    snap.Exists,
+			CreateMissing: createMissing && !snap.Exists && dirExists(filepath.Dir(curPath)),
+			LaunchError:   launchError,
 		}
 		if snap.Exists {
 			resp.ReadOnly, resp.ReadOnlyReason = writeProtection(curPath, snap)
@@ -1845,6 +1915,7 @@ func setupMux() *http.ServeMux {
 		activeFileMu.Lock()
 		activePath = cleanPath
 		activeDir = filepath.Dir(cleanPath)
+		activeCreateMissing = false
 		activeFileMu.Unlock()
 		registerAssetDocument(cleanPath)
 		addRecent(cleanPath)
@@ -2029,6 +2100,7 @@ func setupMux() *http.ServeMux {
 		activeFileMu.Lock()
 		activePath = cleanPath
 		activeDir = filepath.Dir(cleanPath)
+		activeCreateMissing = false
 		activeFileMu.Unlock()
 		registerAssetDocument(cleanPath)
 		addRecent(cleanPath)
@@ -2421,6 +2493,7 @@ func setupMux() *http.ServeMux {
 		activeFileMu.Lock()
 		activePath = newAbs
 		activeDir = filepath.Dir(newAbs)
+		activeCreateMissing = false
 		activeFileMu.Unlock()
 		registerAssetDocument(newAbs)
 		addRecent(newAbs)
@@ -2542,11 +2615,11 @@ func setupMux() *http.ServeMux {
 		defer ping.Stop()
 		for {
 			select {
-			case path, open := <-ch:
+			case event, open := <-ch:
 				if !open {
 					return
 				}
-				payload, _ := json.Marshal(path)
+				payload, _ := json.Marshal(event)
 				_, _ = fmt.Fprintf(w, "event: open\ndata: %s\n\n", payload)
 				flusher.Flush()
 			case <-ping.C:
@@ -2610,6 +2683,41 @@ func setupMux() *http.ServeMux {
 	return mux
 }
 
+// configureStartupTarget selects a valid document or workspace without creating
+// anything. Invalid paths are returned for display by the UI, not treated as a
+// process-start failure.
+func configureStartupTarget(target string) string {
+	abs, err := cleanAbs(target)
+	if err != nil {
+		return "Percorso non valido: nessun documento è stato aperto."
+	}
+	info, statErr := os.Stat(abs)
+	if statErr == nil && info.IsDir() {
+		activeDir = abs
+		return ""
+	}
+	if !isSafeMarkdownPath(abs) {
+		return "Estensione non supportata: apri un file Markdown."
+	}
+	if statErr == nil {
+		activePath = abs
+		activeDir = filepath.Dir(abs)
+		activeCreateMissing = false
+		addRecent(abs)
+		return ""
+	}
+	if os.IsNotExist(statErr) && dirExists(filepath.Dir(abs)) {
+		activePath = abs
+		activeDir = filepath.Dir(abs)
+		activeCreateMissing = true
+		return ""
+	}
+	if os.IsNotExist(statErr) {
+		return "Cartella madre inesistente o non accessibile: nessun file è stato creato."
+	}
+	return "Impossibile accedere al percorso: il documento non è stato aperto."
+}
+
 func main() {
 	portFlag := flag.Int("port", 0, "Port to listen on (0 for automatic)")
 	noBrowserFlag := flag.Bool("no-browser", false, "Do not launch app window or browser")
@@ -2632,23 +2740,9 @@ func main() {
 	}
 	initSecurityToken()
 	initRecents()
+	startupLaunchError = ""
 	if len(args) > 0 {
-		target := args[0]
-		if abs, err := cleanAbs(target); err == nil {
-			info, err := os.Stat(abs)
-			if err == nil {
-				if info.IsDir() {
-					activeDir = abs
-				} else {
-					activePath = abs
-					activeDir = filepath.Dir(abs)
-					addRecent(abs)
-				}
-			} else {
-				activePath = abs
-				activeDir = filepath.Dir(abs)
-			}
-		}
+		startupLaunchError = configureStartupTarget(args[0])
 	}
 
 	if activeDir == "" {

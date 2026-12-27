@@ -993,6 +993,8 @@
     if (state.saveInFlight || state.renameInFlight) return;
     if (state.isDirty) {
       setSaveStatus(state.currentPath ? "○ Modificato" : "○ Non salvato", "unsaved");
+    } else if (state.currentPath && !validDiskRevision(state.diskRevision)) {
+      setSaveStatus("○ Non salvato", "unsaved");
     } else {
       setSaveStatus("● Salvato", "saved");
     }
@@ -1107,11 +1109,19 @@
             markBufferClean(true, "● Salvato");
             applyReadOnly(data.read_only === true, data.read_only_reason);
           }
+        } else if (data.file_exists === false && data.create_missing === true && untouched) {
+          // A deliberate launch of a new path is an untitled buffer bound to
+          // that destination. No file is created until the first real edit.
+          beginDocumentSession();
+          editor.value = "";
+          state.currentPath = data.active_file;
+          state.diskRevision = "";
+          state.bufferRevision = 0;
+          markBufferClean(true);
+          setSaveStatus("○ Non salvato", "unsaved");
+          applyReadOnly(false);
         } else if (untouched) {
-          // The active file exists but the snapshot is not trustworthy, or the
-          // file disappeared before launch. Never adopt it as an open, clean
-          // document (that would also make a later save recreate a known-deleted
-          // file).
+          // A path which existed and was deleted is not a new-document target.
           editor.value = getWelcomeMarkdown();
           state.currentPath = "";
           state.diskRevision = "";
@@ -1124,6 +1134,9 @@
           setSaveStatus(data.file_exists === false
             ? "⚠️ Il documento attivo non esiste piu'"
             : "⚠️ Revisione del documento non valida", "unsaved");
+        }
+        if (data.launch_error) {
+          setSaveStatus("⚠️ " + data.launch_error, "unsaved");
         }
         if (current) {
           updateDocTitle();
@@ -1214,12 +1227,17 @@
       state.eventSource.addEventListener("open", (ev) => {
         let path = "";
         try { path = JSON.parse(ev.data); } catch (_) { return; }
-        if (path === "__FOCUS__") {
+        if (path === "__FOCUS__" || (path && typeof path === "object" && path.path === "__FOCUS__")) {
           window.focus();
           editor.focus();
           return;
         }
-        if (path) openFile(path);
+        if (path && typeof path === "object" && path.error) {
+          setSaveStatus("⚠️ " + path.error, "unsaved");
+          return;
+        }
+        if (path && typeof path === "object") openFile(path.path, path.create_missing === true);
+        else if (typeof path === "string" && path) openFile(path);
       });
       state.eventSource.onerror = () => {
         // The browser reconnects on its own; nothing to do.
@@ -2582,7 +2600,7 @@ menu in alto a destra.*
     if (!updateReadOnlyStatus()) setSaveStatus("● Ricaricato dal disco", "saved");
   }
 
-  async function openFile(filePath) {
+  async function openFile(filePath, createMissing = false) {
     if (!filePath) return;
     // A file that is already open in another tab is raised, not reloaded:
     // the buffer on screen keeps its edits, so no unsaved-changes question
@@ -2591,31 +2609,37 @@ menu in alto a destra.*
     if (existing) {
       return activateTab(existing);
     }
-    return openFileNow(filePath);
+    return openFileNow(filePath, createMissing);
   }
 
-  async function openFileNow(filePath) {
+  async function openFileNow(filePath, createMissing = false) {
     const seq = ++state.openSeq;
     const start = captureContext();
     let data;
     try {
       const res = await apiGet(`/api/file?path=${encodeURIComponent(filePath)}`);
       if (!res.ok) {
+        let notFound = res.status === 404;
         if (seq === state.openSeq && sameDocument(start)) {
           let tooLarge = false;
           try {
             const errData = await res.json();
             tooLarge = !!errData && errData.error === "file_too_large";
           } catch (_) {}
-          if (seq === state.openSeq && sameDocument(start)) {
-            alert(tooLarge
-              ? "File troppo grande: supera il limite di 32 MiB e non può essere aperto."
-              : "Impossibile aprire il file specificato.");
+          if (notFound && createMissing) {
+            data = { path: filePath, content: "", revision: "", read_only: false };
+          } else {
+            if (seq === state.openSeq && sameDocument(start)) {
+              alert(tooLarge
+                ? "File troppo grande: supera il limite di 32 MiB e non può essere aperto."
+                : "Impossibile aprire il file specificato.");
+            }
+            return;
           }
-        }
-        return;
+        } else return;
+      } else {
+        data = await res.json();
       }
-      data = await res.json();
     } catch (e) {
       if (seq === state.openSeq && sameDocument(start)) {
         alert("Errore durante la lettura del file: " + e);
@@ -2643,7 +2667,9 @@ menu in alto a destra.*
     state.currentPath = data.path || "";
     state.diskRevision = typeof data.revision === "string" ? data.revision : "";
     state.bufferRevision = 0;
-    markBufferClean(true, "● Salvato");
+    markBufferClean(true, createMissing && !validDiskRevision(data.revision)
+      ? "○ Non salvato"
+      : "● Salvato");
     applyReadOnly(data.read_only === true, data.read_only_reason);
     window.livePreview.setBaseDir(dirOf(state.currentPath));
     updateDocTitle();

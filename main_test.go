@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -228,13 +230,13 @@ func TestEventHubPublishAndUnsubscribe(t *testing.T) {
 	a := hub.subscribe()
 	b := hub.subscribe()
 
-	hub.publish("/tmp/x.md")
+	hub.publish(openEvent{Path: "/tmp/x.md"})
 
-	if got := <-a; got != "/tmp/x.md" {
-		t.Fatalf("subscriber a got %q", got)
+	if got := <-a; got.Path != "/tmp/x.md" {
+		t.Fatalf("subscriber a got %+v", got)
 	}
-	if got := <-b; got != "/tmp/x.md" {
-		t.Fatalf("subscriber b got %q", got)
+	if got := <-b; got.Path != "/tmp/x.md" {
+		t.Fatalf("subscriber b got %+v", got)
 	}
 
 	hub.unsubscribe(b)
@@ -243,7 +245,82 @@ func TestEventHubPublishAndUnsubscribe(t *testing.T) {
 	}
 	// Publishing after the last subscriber leaves must not block or panic.
 	hub.unsubscribe(a)
-	hub.publish("/tmp/y.md")
+	hub.publish(openEvent{Path: "/tmp/y.md"})
+}
+
+func TestConfigureStartupTargetReportsInvalidPathsWithoutBindingThem(t *testing.T) {
+	oldPath, oldDir, oldCreate := activePath, activeDir, activeCreateMissing
+	defer func() { activePath, activeDir, activeCreateMissing = oldPath, oldDir, oldCreate }()
+	activePath, activeDir, activeCreateMissing = "", "", false
+
+	dir := t.TempDir()
+	missingParent := filepath.Join(dir, "absent", "new.md")
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{filepath.Join(dir, "notes.pdf"), "Estensione non supportata"},
+		{missingParent, "Cartella madre inesistente"},
+	} {
+		errText := configureStartupTarget(tc.path)
+		if errText == "" || !strings.Contains(errText, tc.want) {
+			t.Fatalf("configureStartupTarget(%q) error=%q, want substring %q", tc.path, errText, tc.want)
+		}
+		if activePath != "" {
+			t.Fatalf("invalid target was bound as active path: %q", activePath)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(missingParent)); !os.IsNotExist(err) {
+		t.Fatalf("invalid target created its parent directory: %v", err)
+	}
+}
+
+func TestForwardToPrimaryDoesNotFallBackForInvalidArgument(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	oldControl, oldNoBrowser := controlToken, noBrowser
+	oldPath, oldDir, oldCreate := activePath, activeDir, activeCreateMissing
+	defer func() {
+		controlToken, noBrowser = oldControl, oldNoBrowser
+		activePath, activeDir, activeCreateMissing = oldPath, oldDir, oldCreate
+	}()
+	controlToken = "forward-control"
+	noBrowser = true
+	activePath, activeDir, activeCreateMissing = "", "", false
+
+	server := httptest.NewServer(http.HandlerFunc(handleInternalOpen))
+	defer server.Close()
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(serverURL.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockDir := filepath.Join(home, ".rigo")
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockData, _ := json.Marshal(instanceInfo{Port: port, Control: controlToken})
+	if err := os.WriteFile(filepath.Join(lockDir, "instance.lock"), lockData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	valid := filepath.Join(t.TempDir(), "valid.md")
+	sub := events.subscribe()
+	defer events.unsubscribe(sub)
+	if !forwardToPrimary([]string{valid, filepath.Join(filepath.Dir(valid), "invalid.pdf")}) {
+		t.Fatal("one invalid argument must not make forwarding fall back to a second instance")
+	}
+	first, second := <-sub, <-sub
+	if first.Path != valid || second.Error == "" {
+		t.Fatalf("primary did not open valid file and report invalid sibling: first=%+v second=%+v", first, second)
+	}
+	afterLock, err := os.ReadFile(filepath.Join(lockDir, "instance.lock"))
+	if err != nil || !bytes.Equal(afterLock, lockData) {
+		t.Fatalf("forwarding an invalid argument changed the primary lock: err=%v data=%q", err, afterLock)
+	}
 }
 
 func TestInternalOpenRequiresControlSecret(t *testing.T) {
@@ -276,6 +353,21 @@ func TestInternalOpenRequiresControlSecret(t *testing.T) {
 	activeFileMu.RUnlock()
 	if got != doc {
 		t.Fatalf("forwarded file not activated: got %q want %q", got, doc)
+	}
+
+	missing := filepath.Join(tmp, "new-forwarded.md")
+	sub := events.subscribe()
+	openForwardedFile(missing)
+	forwarded := <-sub
+	events.unsubscribe(sub)
+	if forwarded.Path != missing || !forwarded.CreateMissing {
+		t.Fatalf("missing forwarded target lost create intent: %+v", forwarded)
+	}
+	activeFileMu.RLock()
+	createMissing := activeCreateMissing
+	activeFileMu.RUnlock()
+	if !createMissing {
+		t.Fatal("forwarded missing target was not marked creatable")
 	}
 
 	// Non-markdown paths must be ignored even with a valid secret.

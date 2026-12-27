@@ -288,6 +288,8 @@ async function createApp(options = {}) {
       file_content: file ? file.content : "",
       file_revision: file ? revOf(file.content) : "",
       file_exists: !!file,
+      create_missing: options.createMissing === true,
+      launch_error: options.launchError || "",
       read_only: !!(file && file.read_only),
       ...(file && file.read_only ? { read_only_reason: "no_write_bits" } : {}),
     });

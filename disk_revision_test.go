@@ -123,6 +123,7 @@ func setActive(t *testing.T, path string) (string, string, []string) {
 	activeFileMu.Lock()
 	activePath = path
 	activeDir = filepath.Dir(path)
+	activeCreateMissing = false
 	activeFileMu.Unlock()
 	recentsMu.Lock()
 	recentsList = nil
@@ -867,6 +868,25 @@ func TestConcurrentRenameAndSaveDoNotCorruptState(t *testing.T) {
 	}
 }
 
+func TestInitExposesInvalidLaunchErrorWithoutBindingPath(t *testing.T) {
+	oldError := startupLaunchError
+	defer func() { startupLaunchError = oldError }()
+	oldPath, oldDir := activeSnapshot()
+	oldCreate := activeCreateMissing
+	setActive(t, "")
+	defer func() {
+		activeFileMu.Lock()
+		activePath, activeDir, activeCreateMissing = oldPath, oldDir, oldCreate
+		activeFileMu.Unlock()
+	}()
+	startupLaunchError = configureStartupTarget(filepath.Join(t.TempDir(), "bad.pdf"))
+	env := newBoundaryTestEnv(t)
+	status, body := env.init(t)
+	if status != http.StatusOK || body["active_file"] != "" || !strings.Contains(body["launch_error"].(string), "Estensione non supportata") {
+		t.Fatalf("invalid launch must stay untitled and expose a UI message: status=%d body=%v", status, body)
+	}
+}
+
 func TestInitEmptyAndMissingActiveFile(t *testing.T) {
 	env := newBoundaryTestEnv(t)
 	dir := t.TempDir()
@@ -898,9 +918,26 @@ func TestInitEmptyAndMissingActiveFile(t *testing.T) {
 		t.Fatalf("save with the empty-file baseline: %d %v", status, saveBody)
 	}
 
+	// A deliberate launch of a new Markdown path carries separate intent from
+	// a known-deleted file. Init still leaves disk untouched.
+	missing := filepath.Join(dir, "rigo nuovo.md")
+	setActive(t, missing)
+	activeFileMu.Lock()
+	activeCreateMissing = true
+	activeFileMu.Unlock()
+	status, body = env.init(t)
+	if status != http.StatusOK || body["file_exists"] != false || body["create_missing"] != true {
+		t.Fatalf("new missing launch target: status=%d body=%v", status, body)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("init created missing target: %v", err)
+	}
+
 	// A known-deleted active file: the snapshot is the absence, with no revision;
 	// it is not turned into a saveable empty document by the API.
-	missing := filepath.Join(dir, "gone.md")
+	activeFileMu.Lock()
+	activeCreateMissing = false
+	activeFileMu.Unlock()
 	setActive(t, missing)
 	status, body = env.init(t)
 	if status != http.StatusOK {

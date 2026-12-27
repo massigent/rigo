@@ -677,6 +677,9 @@
         headers: apiHeaders(),
         body: JSON.stringify({ id: doc.draftId, title, path, content, updated: Date.now(), seq: nextDraftSeq() }),
       })).then((response) => {
+        // 413 means the body exceeds the server cap: retrying the same content
+        // can never succeed, so keep lastDraftSent set until the content changes.
+        if (response && response.status === 413) return;
         if (!response || !response.ok) retryIfCurrent();
       }).catch(retryIfCurrent);
     } catch (_) {

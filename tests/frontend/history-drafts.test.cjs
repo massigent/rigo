@@ -120,6 +120,23 @@ test("a failed draft PUT retries without another edit", async (t) => {
   assert.equal(Object.values(app.draftsStore)[0].content, "retry me");
 });
 
+test("a 413 draft PUT is not retried until the content changes", async (t) => {
+  const app = await createApp({ activeFile: null });
+  t.after(() => app.close());
+  app.routes["PUT /api/draft"] = () => jsonResponse({ error: "payload too large" }, 413);
+
+  app.type("too big");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 1);
+  await app.advance(9000);
+  assert.equal(draftPuts(app).length, 1, "a 413 is permanent for the same content");
+
+  app.type("too big edited");
+  await app.advance(3000);
+  assert.equal(draftPuts(app).length, 2, "changed content is sent again after a 413");
+  assert.equal(draftPuts(app)[1].body.content, "too big edited");
+});
+
 test("closing a tab cancels its pending draft retry", async (t) => {
   const app = await createApp({ activeFile: null });
   t.after(() => app.close());

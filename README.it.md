@@ -57,13 +57,13 @@ documenti non lasciano mai la macchina: local-first per architettura, non per pr
 ## Scarica
 
 I pacchetti precompilati per **Linux, Windows e macOS** sono nella
-[pagina del rilascio v1.3.0](https://github.com/massigent/rigo/releases/tag/v1.3.0), con
+[pagina del rilascio v1.3.1](https://github.com/massigent/rigo/releases/tag/v1.3.1), con
 `SHA256SUMS` per la verifica:
 
 | Sistema | Pacchetto | Installazione |
 | :--- | :--- | :--- |
-| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.3.0-1_amd64.deb` |
-| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.3.0-1.x86_64.rpm` |
+| Ubuntu/Debian | `rigo_*_amd64.deb` | `sudo apt install ./rigo_1.3.1-1_amd64.deb` |
+| Fedora/RHEL | `rigo-*.x86_64.rpm` | `sudo dnf install ./rigo-1.3.1-1.x86_64.rpm` |
 | Qualsiasi Linux | `Rigo-x86_64.AppImage` | `chmod +x` e via (nessuna installazione; `APPIMAGE_EXTRACT_AND_RUN=1` senza FUSE) |
 | Windows x64 | `Rigo-*-windows-x64-setup.exe` | Esegui l'installatore dal tuo account |
 | macOS (Apple Silicon / Intel) | `Rigo-*-macos-*.zip` | Estrai, sposta `Rigo.app` in Applicazioni |
@@ -205,6 +205,7 @@ Un **prototipo nativo in Rust** dell'editor (egui, senza browser) vive sul branc
 
 | Versione | Focus |
 | :--- | :--- |
+| [1.3.1](docs/releases/v1.3.1.md) | **Rinomine, bozze ed esportazioni più sicure**: la rinomina conserva il testo precedente, il recupero delle bozze regge più finestre, il server locale accetta solo il tuo utente e l'HTML esportato include le immagini senza percorsi locali. |
 | [1.3.0](docs/releases/v1.3.0.md) | **Cronologia delle versioni e recupero bozze**: torna alle versioni precedenti di un file fino a 30 giorni prima e recupera il testo non salvato dopo una chiusura improvvisa, tutto in locale. |
 | [1.2.2](docs/releases/v1.2.2.md) | **File più sicuri e anteprima più solida**: salvare un documento collegato (symlink) aggiorna il file reale, i file troppo grandi sono rifiutati con chiarezza, l’export PDF avvisa dei caratteri omessi, filtro dell’anteprima e accessibilità rafforzati. |
 | [1.2.1](docs/releases/v1.2.1.md) | **Un desktop più rapido e discreto**: salvataggi più affidabili tra le schede, meno lavoro all’avvio, profilo browser dedicato senza sincronizzazione e nuovo logo. |

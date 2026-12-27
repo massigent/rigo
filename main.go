@@ -35,7 +35,7 @@ import (
 var embeddedWebFS embed.FS
 
 var (
-	version             = "1.3.0"
+	version             = "1.3.1"
 	activeFileMu        sync.RWMutex
 	activePath          string
 	activeDir           string

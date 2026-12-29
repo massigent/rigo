@@ -18,7 +18,7 @@ ICON_SIZES_ICNS := 16 32 48 128 256 512 1024
 
 GO_LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build build-webview rpm-webview-preview test clean icons cross-compile dist-linux dist-windows dist-macos install-appdir appimage deb rpm linux-packages windows-installer macos-packages
+.PHONY: all build build-webview rpm-webview-preview windows-webview-preview macos-webview-preview test clean icons cross-compile dist-linux dist-windows dist-macos install-appdir appimage deb rpm linux-packages windows-installer macos-packages
 
 all: build
 
@@ -46,6 +46,42 @@ rpm-webview-preview:
 	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 $(GO) build -tags webview -trimpath -buildvcs=false \
 		-ldflags "$(GO_LDFLAGS) -X main.stateDirectoryName=.rigo-webview-preview" -o "$$stage/rigo-webview-preview" .; \
 	sh packaging/rpm-webview-preview.sh '$(VERSION)' "$$stage/rigo-webview-preview" "$$outdir"
+
+# Windows/macOS preview packages use the pure-Go WebView2/WKWebView backend
+# (glaze) so they cross-compile from Linux without a C toolchain.
+windows-webview-preview:
+	@set -eu; umask 022; \
+	outdir='$(DIST_DIR)/preview'; mkdir -p -- "$$outdir"; \
+	stage=$$(mktemp -d -- "$$outdir/.rigo-webview-windows.XXXXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; trap 'exit 1' HUP INT TERM; \
+	stage=$$(cd "$$stage" && pwd -P); \
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -tags webview -trimpath -buildvcs=false \
+		-ldflags "$(GO_LDFLAGS) -H=windowsgui -X main.stateDirectoryName=.rigo-webview-preview" -o "$$stage/rigo-webview-preview.exe" .; \
+	$(GO) run ./tools/icon -png-dir "$$stage/icons"; \
+	icotool -c -o "$$stage/Rigo.ico" $(foreach n,$(ICON_SIZES_ICO),"$$stage/icons/rigo-$(n).png"); \
+	artifact='Rigo-WebView-Preview-$(VERSION)-windows-x64-setup.exe'; \
+	makensis -V2 "-DVERSION=$(VERSION)" "-DOUTPUT=$$stage/$$artifact" "-DPAYLOAD=$$stage/rigo-webview-preview.exe" \
+		"-DICON=$$stage/Rigo.ico" "-DNOTICE=$(CURDIR)/packaging/copyright" packaging/webview-preview.nsi; \
+	test -s "$$stage/$$artifact"; \
+	mv -fT -- "$$stage/$$artifact" "$$outdir/$$artifact"
+
+macos-webview-preview:
+	@set -eu; umask 022; \
+	outdir='$(DIST_DIR)/preview'; mkdir -p -- "$$outdir"; \
+	stage=$$(mktemp -d -- "$$outdir/.rigo-webview-macos.XXXXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; trap 'exit 1' HUP INT TERM; \
+	$(GO) run ./tools/icon -png-dir "$$stage/icons"; \
+	png2icns "$$stage/Rigo.icns" $(foreach n,$(ICON_SIZES_ICNS),"$$stage/icons/rigo-$(n).png"); \
+	for arch in arm64 amd64; do \
+		CGO_ENABLED=0 GOOS=darwin GOARCH="$$arch" $(GO) build -tags webview -trimpath -buildvcs=false \
+			-ldflags "$(GO_LDFLAGS) -X main.stateDirectoryName=.rigo-webview-preview" -o "$$stage/rigo-webview-preview" .; \
+		python3 packaging/macos-webview-preview-zip.py '$(VERSION)' "$$stage/rigo-webview-preview" "$$stage/Rigo.icns" packaging/copyright \
+			"$$stage/Rigo-WebView-Preview-$(VERSION)-macos-$$arch.zip"; \
+	done; \
+	for arch in arm64 amd64; do \
+		artifact="Rigo-WebView-Preview-$(VERSION)-macos-$$arch.zip"; \
+		mv -fT -- "$$stage/$$artifact" "$$outdir/$$artifact"; \
+	done
 
 test:
 	@echo "Running tests..."

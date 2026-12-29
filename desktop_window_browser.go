@@ -1,4 +1,4 @@
-//go:build !linux || !webview || !cgo
+//go:build !webview || (!linux && !windows && !darwin) || (linux && !cgo)
 
 package main
 

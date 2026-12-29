@@ -2,6 +2,8 @@
 
 Rigo is a local-first Markdown editor for focused writing.
 
+**Experimental:** [Rigo 1.3.2 WebView preview](https://github.com/massigent/rigo/releases/tag/webview-preview-1.3.2) ([mirrored assets](webview-preview-1.3.2/)) — Fedora x86_64 RPM and a portable Linux x86_64 test archive. Does not replace stable Rigo.
+
 - [v1.3.2 — Linux x86_64, Windows x64, macOS](v1.3.2/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Writes onto special files fail at once instead of hanging, and oversized drafts are no longer re-sent endlessly.
 - [v1.3.1 — Linux x86_64, Windows x64, macOS](v1.3.1/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Renames keep the previous text, safer draft recovery, local server limited to your user, HTML exports with embedded images and no local paths.
 - [v1.3.0 — Linux x86_64, Windows x64, macOS](v1.3.0/): Fedora/RHEL RPM, Debian/Ubuntu DEB, portable AppImage, Windows setup, two macOS app archives and SHA-256 checksums. Version history up to 30 days back and recovery of unsaved drafts after an abrupt exit, stored locally.

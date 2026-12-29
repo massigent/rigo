@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Rigo anteprima WebView
+Comment=Anteprima sperimentale dell'editor Markdown Rigo
+Exec=rigo-webview-preview -- %f
+Icon=rigo-webview-preview
+Terminal=false
+Type=Application
+Categories=Office;WordProcessor;TextEditor;
+Keywords=markdown;editor;scrittura;
+StartupNotify=false

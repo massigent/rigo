@@ -18,7 +18,7 @@ function mouseEvent(app, type, init) {
 }
 
 async function withRecenterSpy(t) {
-  const app = await createApp({ activeFile: "/docs/a.md" });
+  const app = await createApp({ activeFile: "/docs/a.md", typewriterSetting: "1" });
   t.after(() => app.close());
   const calls = [];
   const engine = app.win.typewriter;

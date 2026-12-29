@@ -136,6 +136,12 @@ async function createApp(options = {}) {
     pretendToBeVisual: true,
   });
   const win = dom.window;
+  if (options.typewriterSetting !== undefined) {
+    win.localStorage.setItem("rigo.typewriter", options.typewriterSetting);
+  }
+  if (options.reducedMotion !== undefined) {
+    win.matchMedia = () => ({ matches: options.reducedMotion });
+  }
 
   // Deterministic animation frames: the typewriter engine is not under test
   // here and jsdom has no layout, so callbacks are never run.

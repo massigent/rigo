@@ -18,7 +18,7 @@ ICON_SIZES_ICNS := 16 32 48 128 256 512 1024
 
 GO_LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build test clean icons cross-compile dist-linux dist-windows dist-macos install-appdir appimage deb rpm linux-packages windows-installer macos-packages
+.PHONY: all build build-webview rpm-webview-preview test clean icons cross-compile dist-linux dist-windows dist-macos install-appdir appimage deb rpm linux-packages windows-installer macos-packages
 
 all: build
 
@@ -29,6 +29,23 @@ icons:
 build:
 	@echo "Building local $(APP_NAME)..."
 	$(GO) build -trimpath -buildvcs=false -ldflags "$(GO_LDFLAGS)" -o $(APP_NAME) .
+
+build-webview:
+	@test "$$(uname -s)" = Linux && test "$$($(GO) env GOOS)" = linux || { echo "error: build-webview requires Linux" >&2; exit 1; }
+	@mkdir -p $(DIST_DIR)
+	@echo "Building experimental Linux WebKit window..."
+	CGO_ENABLED=1 $(GO) build -tags webview -trimpath -buildvcs=false -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/rigo-webview .
+
+# Separate local preview: never consumed by the stable release targets.
+rpm-webview-preview:
+	@test "$$(uname -s)" = Linux && test "$$(uname -m)" = x86_64 || { echo "error: preview RPM requires Linux x86_64" >&2; exit 1; }
+	@set -eu; umask 022; \
+	outdir='$(DIST_DIR)/preview'; mkdir -p -- "$$outdir"; \
+	stage=$$(mktemp -d -- "$$outdir/.rigo-preview-build.XXXXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; trap 'exit 1' HUP INT TERM; \
+	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 $(GO) build -tags webview -trimpath -buildvcs=false \
+		-ldflags "$(GO_LDFLAGS) -X main.stateDirectoryName=.rigo-webview-preview" -o "$$stage/rigo-webview-preview" .; \
+	sh packaging/rpm-webview-preview.sh '$(VERSION)' "$$stage/rigo-webview-preview" "$$outdir"
 
 test:
 	@echo "Running tests..."

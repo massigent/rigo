@@ -15,12 +15,11 @@ class TypewriterEngine {
   constructor(editor, backdrop) {
     this.editor = editor;
     this.backdrop = backdrop;
-    // Default: ON, except under prefers-reduced-motion where it starts OFF
-    // (an explicitly stored choice always wins).
+    // Default OFF; an explicitly stored choice always wins.
     const storedTypewriter = localStorage.getItem("rigo.typewriter");
     this.enabled = storedTypewriter !== null
       ? storedTypewriter !== "0"
-      : !TypewriterEngine.prefersReducedMotion();
+      : false;
     this.mirrorDiv = null;
     this.rafId = null;
     // { lineStart, lineTopY, textLen, sel } or null (full measure next time).

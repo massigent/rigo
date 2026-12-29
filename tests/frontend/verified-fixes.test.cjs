@@ -157,15 +157,35 @@ test("outline items are buttons activatable with Enter, levels 5 and 6 styled", 
     assert.equal(app.editor.selectionStart, app.value().indexOf("##### Cinque"));
   }));
 
-// --- typewriter: reduced motion default -------------------------------------
+// --- typewriter: startup preference -----------------------------------------
 
-test("typewriter defaults OFF under prefers-reduced-motion", async () => {
+for (const reducedMotion of [false, true]) {
+  for (const [setting, enabled] of [[undefined, false], ["0", false], ["1", true]]) {
+    test(`typewriter startup: setting=${setting}, reduced motion=${reducedMotion}`, async () => {
+      const app = await createApp({ typewriterSetting: setting, reducedMotion });
+      try {
+        assert.equal(app.win.typewriter.enabled, enabled);
+        assert.equal(app.document.body.classList.contains("typewriter-active"), enabled);
+        assert.equal(app.document.getElementById("btnTypewriter").classList.contains("active"), enabled);
+        assert.equal(app.document.getElementById("typewriterLabel").textContent, enabled ? "Typewriter" : "Typewriter: Off");
+        assert.equal(app.document.getElementById("statusTypewriterIndicator").textContent, enabled ? "Typewriter: Centrato" : "Typewriter: Spento");
+        assert.equal(app.win.TypewriterEngine.prefersReducedMotion(), reducedMotion);
+      } finally {
+        await app.close();
+      }
+    });
+  }
+}
+
+test("typewriter button and Ctrl+T toggle and persist the preference", async () => {
   const app = await createApp();
   try {
-    app.win.matchMedia = () => ({ matches: true });
-    assert.equal(app.win.TypewriterEngine.prefersReducedMotion(), true);
-    const engine = new app.win.TypewriterEngine(app.editor, null);
-    assert.equal(engine.enabled, false, "no stored choice + reduced motion => OFF");
+    app.document.getElementById("btnTypewriter").click();
+    assert.equal(app.win.typewriter.enabled, true);
+    assert.equal(app.win.localStorage.getItem("rigo.typewriter"), "1");
+    app.editor.dispatchEvent(new app.win.KeyboardEvent("keydown", { key: "t", ctrlKey: true, bubbles: true, cancelable: true }));
+    assert.equal(app.win.typewriter.enabled, false);
+    assert.equal(app.win.localStorage.getItem("rigo.typewriter"), "0");
   } finally {
     await app.close();
   }

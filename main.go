@@ -190,6 +190,17 @@ func getHomeDir() string {
 	return os.TempDir()
 }
 
+// stateDirectoryName is overridden only for the separately packaged preview.
+var stateDirectoryName = ".rigo"
+
+func stateDir() string {
+	return filepath.Join(getHomeDir(), stateDirectoryName)
+}
+
+func browserProfileDir() string { return filepath.Join(stateDir(), "browser-profile") }
+
+func instancePortPath() string { return filepath.Join(stateDir(), "port") }
+
 func getDefaultSaveDir() string {
 	if h, err := os.UserHomeDir(); err == nil {
 		for _, cand := range []string{"Documents", "Documenti"} {
@@ -504,8 +515,11 @@ func newHTTPHandler(mux http.Handler, boundary *httpBoundary) http.Handler {
 // the old one exists; every failure is ignored (a missing migration is
 // harmless, a crash on startup is not).
 func migrateLegacyConfig() {
+	if stateDirectoryName != ".rigo" {
+		return
+	}
 	home := getHomeDir()
-	newDir := filepath.Join(home, ".rigo")
+	newDir := stateDir()
 	oldDir := filepath.Join(home, ".typecraft")
 	for _, name := range []string{"recents.json"} {
 		dst := filepath.Join(newDir, name)
@@ -539,7 +553,7 @@ func migrateLegacyConfig() {
 
 func initRecents() {
 	migrateLegacyConfig()
-	cfgDir := filepath.Join(getHomeDir(), ".rigo")
+	cfgDir := stateDir()
 	_ = os.MkdirAll(cfgDir, 0o755)
 	recentsPath = filepath.Join(cfgDir, "recents.json")
 
@@ -1442,7 +1456,7 @@ func openDesktopWindow(targetURL string, forceApp bool) {
 		}
 	}
 
-	profileDir := filepath.Join(getHomeDir(), ".rigo", "browser-profile")
+	profileDir := browserProfileDir()
 	for _, b := range browsers {
 		binPath, err := exec.LookPath(b)
 		if err == nil && os.MkdirAll(profileDir, 0o700) == nil {
@@ -1516,7 +1530,7 @@ func securityHeaders(next http.Handler) http.Handler {
 
 // --- Single instance (lockfile + TCP forward) ---
 func instanceLockPath() string {
-	return filepath.Join(getHomeDir(), ".rigo", "instance.lock")
+	return filepath.Join(stateDir(), "instance.lock")
 }
 
 // ---------------------------------------------------------------- Event hub
@@ -1758,12 +1772,12 @@ func handleInternalOpen(w http.ResponseWriter, r *http.Request) {
 		// these globals inside it raced with anything that writes them. The URL
 		// carries no token: the page receives it via the /api/init handshake.
 		url, forceApp := primaryURL(), appMode
-		go openDesktopWindow(url, forceApp)
+		reopenDesktopWindow(url, forceApp)
 	}
 }
 
 func writeInstanceLock(port int) {
-	cfgDir := filepath.Join(getHomeDir(), ".rigo")
+	cfgDir := stateDir()
 	_ = os.MkdirAll(cfgDir, 0o755)
 	data, _ := json.Marshal(instanceInfo{Port: port, Control: controlToken})
 	_ = os.WriteFile(instanceLockPath(), data, 0o600)
@@ -2821,7 +2835,7 @@ func main() {
 	writeInstanceLock(actualPort)
 	defer removeInstanceLock()
 	// Porta scritta anche su file per modalita' --no-browser / Windows GUI.
-	portFilePath := filepath.Join(getHomeDir(), ".rigo", "port")
+	portFilePath := instancePortPath()
 	_ = os.WriteFile(portFilePath, []byte(strconv.Itoa(actualPort)), 0o644)
 	defer os.Remove(portFilePath)
 
@@ -2833,13 +2847,6 @@ func main() {
 	}
 	fmt.Println(" Press Ctrl+C to terminate.")
 	fmt.Println("=====================================================")
-
-	if !*noBrowserFlag {
-		// No token in the URL: it would be readable by other local users through
-		// /proc/<pid>/cmdline. The /api/init handshake is protected by Host/Origin
-		// policy and by verifying the connecting process belongs to this user.
-		go openDesktopWindow(appURL, *appFlag)
-	}
 
 	go sweepHistory(historyNowFunc())
 
@@ -2869,7 +2876,7 @@ func main() {
 		_ = server.Shutdown(ctx)
 	}()
 
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveApplication(server, listener, appURL, !*noBrowserFlag, *appFlag, serverShutdownFn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 	}
 }

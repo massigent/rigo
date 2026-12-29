@@ -40,11 +40,11 @@ const (
 )
 
 func historyRootDir() string {
-	return filepath.Join(getHomeDir(), ".rigo", "history")
+	return filepath.Join(stateDir(), "history")
 }
 
 func draftsRootDir() string {
-	return filepath.Join(getHomeDir(), ".rigo", "drafts")
+	return filepath.Join(stateDir(), "drafts")
 }
 
 // historyRealPath resolves symlinks for the history key. For a missing path
